@@ -179,8 +179,15 @@ fn read_json_file(path: &Path) -> Result<String> {
 }
 
 fn run_tui(dialog: Dialog) -> Result<Outcome> {
-    if !io::stdin().is_terminal() {
-        bail!("ratl needs an interactive terminal (use --validate for non-interactive checks)");
+    // The dialog JSON may arrive on stdin (`cat dialog.json | ratl`), so stdin
+    // does not have to be the terminal. Key events and raw mode come from the
+    // controlling terminal (/dev/tty), which crossterm opens itself. Only fail
+    // when there is no terminal at all (cron, a bare SSH command, CI).
+    if !has_controlling_terminal() {
+        bail!(
+            "ratl needs a controlling terminal to show the dialog \
+             (use --validate for non-interactive checks)"
+        );
     }
 
     let mut app = App::new(dialog).map_err(anyhow::Error::msg)?;
@@ -199,10 +206,21 @@ fn run_tui(dialog: Dialog) -> Result<Outcome> {
     }
 }
 
+/// Whether the process can open the controlling terminal for both input and
+/// output. `stdin` being a pipe is fine: the JSON came from it, and crossterm
+/// reads key events from `/dev/tty`.
+fn has_controlling_terminal() -> bool {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .is_ok()
+}
+
 // The UI normally goes to stdout. When stdout is redirected or captured (for
 // example `result=$(ratl ...)`), draw on the controlling terminal instead so
-// the JSON result can still be written to stdout. stdin must stay interactive
-// because that is where the key events come from.
+// the JSON result can still be written to stdout. stdin may be a pipe (the
+// dialog JSON); key events come from the controlling terminal.
 fn terminal_output() -> Result<Box<dyn Write>> {
     if io::stdout().is_terminal() {
         return Ok(Box::new(io::stdout()));

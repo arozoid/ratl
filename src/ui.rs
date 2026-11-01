@@ -547,12 +547,12 @@ fn render_element(
             } else {
                 current.saturating_sub(visible / 2).min(total - visible)
             };
-            for index in start..start + visible {
+            for (index, label) in option_labels.iter().enumerate().skip(start).take(visible) {
                 if line_y >= area.bottom() {
                     break;
                 }
                 let marker = if index == current { "(*)" } else { "( )" };
-                let line = format!("{marker} {}", option_labels[index]);
+                let line = format!("{marker} {label}");
                 let line_style = if focused && index == current {
                     context.app.dialog.theme.focus()
                 } else if index == current {

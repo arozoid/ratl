@@ -59,9 +59,11 @@ cat dialog.json | ratl
 The repository's `ratl.json` is a complete demo, and
 `examples/form.json` is a smaller ready-to-copy example.
 
-`stdin` must be an interactive terminal because that is where the key events
-come from. If `stdout` is redirected or captured, the dialog is drawn on the
-controlling terminal (`/dev/tty`) and the JSON result still goes to stdout:
+`stdin` does not have to be a terminal: the dialog JSON can arrive on a pipe
+(`cat dialog.json | ratl`). Key events and raw mode come from the controlling
+terminal (`/dev/tty`), which crossterm opens itself. If `stdout` is redirected
+or captured, the dialog is still drawn on the terminal and the JSON result goes
+to stdout:
 
 ```sh
 result=$(ratl examples/form.json)
@@ -107,7 +109,7 @@ On submit, the selected values are printed as JSON and the process exits `0`:
 
 Cancel exits `1` and still prints the current values with
 `"action":"cancel"`. Invalid JSON, duplicate control IDs, or a missing
-interactive stdin exits `2` with a diagnostic on stderr.
+controlling terminal exits `2` with a diagnostic on stderr.
 
 ## Layout model
 
