@@ -261,7 +261,7 @@ impl Default for Theme {
             border: ColorValue(Color::Rgb(118, 168, 130)),
             title: ColorValue(Color::Rgb(232, 245, 234)),
             accent: ColorValue(Color::Rgb(131, 179, 148)),
-            focus_foreground: ColorValue(Color::Rgb(23, 26, 24)),
+            focus_foreground: ColorValue(Color::Rgb(0, 0, 0)),
             focus_background: ColorValue(Color::Rgb(118, 168, 130)),
             input_foreground: ColorValue(Color::Rgb(224, 230, 224)),
             input_background: ColorValue(Color::Rgb(37, 40, 37)),
@@ -403,6 +403,70 @@ pub enum ButtonKind {
     Danger,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMode {
+    #[default]
+    None,
+    Fuzzy,
+    Contains,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RadioActivation {
+    #[default]
+    Enter,
+    Change,
+    Immediate,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Symbols {
+    pub checkbox_checked: String,
+    pub checkbox_unchecked: String,
+    pub radio_selected: String,
+    pub radio_unselected: String,
+    pub radio_cursor: String,
+    pub select_selected: String,
+    pub select_unselected: String,
+    pub slider_left: String,
+    pub slider_right: String,
+    pub slider_filled: String,
+    pub slider_empty: String,
+    pub button_left: String,
+    pub button_right: String,
+    pub scroll_up: String,
+    pub scroll_down: String,
+    pub text_cursor: String,
+    pub separator: String,
+}
+
+impl Default for Symbols {
+    fn default() -> Self {
+        Self {
+            checkbox_checked: "[x]".into(),
+            checkbox_unchecked: "[ ]".into(),
+            radio_selected: "(*)".into(),
+            radio_unselected: "( )".into(),
+            radio_cursor: ">".into(),
+            select_selected: "(*)".into(),
+            select_unselected: "( )".into(),
+            slider_left: "[".into(),
+            slider_right: "]".into(),
+            slider_filled: "█".into(),
+            slider_empty: "░".into(),
+            button_left: "[ ".into(),
+            button_right: " ]".into(),
+            scroll_up: "↑".into(),
+            scroll_down: "↓".into(),
+            text_cursor: "▏".into(),
+            separator: "─".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ButtonSpec {
@@ -514,11 +578,19 @@ pub enum Element {
     },
     Box {
         #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
         title: Option<String>,
+        #[serde(default)]
+        search: SearchMode,
         #[serde(default)]
         direction: Direction,
         #[serde(default)]
         border: BorderStyle,
+        /// Fixed width when this box is a direct child of a row. Flexible
+        /// siblings share the remaining space.
+        #[serde(default)]
+        width: Option<Dimension>,
         #[serde(default = "default_padding")]
         padding: u16,
         #[serde(default)]
@@ -566,6 +638,12 @@ pub enum Element {
         #[serde(default)]
         selected: usize,
         #[serde(default)]
+        activation: RadioActivation,
+        #[serde(default)]
+        exit_on_enter: bool,
+        #[serde(default = "default_start_unselected")]
+        start_unselected: bool,
+        #[serde(default)]
         style: StyleSpec,
     },
     Text {
@@ -608,6 +686,10 @@ pub enum Element {
         #[serde(default)]
         style: StyleSpec,
     },
+}
+
+fn default_start_unselected() -> bool {
+    true
 }
 
 fn default_spacer() -> u16 {
@@ -670,6 +752,10 @@ pub struct Dialog {
     #[serde(default)]
     pub theme: Theme,
     #[serde(default)]
+    pub symbols: Symbols,
+    #[serde(default)]
+    pub initial_focus: Option<String>,
+    #[serde(default)]
     pub width: Dimension,
     #[serde(default = "default_min_width")]
     pub min_width: u16,
@@ -677,6 +763,9 @@ pub struct Dialog {
     pub max_width: u16,
     #[serde(default = "default_padding")]
     pub padding: u16,
+    /// Fill the entire terminal instead of drawing a centered bordered card.
+    #[serde(default)]
+    pub fullscreen: bool,
     #[serde(default)]
     pub children: Vec<Element>,
     #[serde(default = "default_buttons")]
@@ -741,6 +830,16 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
         }
 
         match element {
+            Element::Box { id, search, .. } if *search != SearchMode::None => {
+                let id = id
+                    .as_deref()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| "searchable boxes must have a non-empty id".to_owned())?;
+                let search_id = format!("__ratl_search_{id}");
+                if !ids.insert(search_id.clone()) {
+                    return Err(format!("duplicate search control id {search_id:?}"));
+                }
+            }
             Element::Radio {
                 id,
                 options,

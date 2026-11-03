@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, Event, KeyEventKind, MouseButton, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -200,6 +200,18 @@ fn run_tui(dialog: Dialog) -> Result<Outcome> {
                 KeyAction::Continue => {}
                 KeyAction::Finish(outcome) => return Ok(outcome),
             },
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                match app.handle_mouse(mouse.column, mouse.row) {
+                    KeyAction::Continue => {}
+                    KeyAction::Finish(outcome) => return Ok(outcome),
+                }
+            }
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollUp => {
+                app.handle_scroll(mouse.column, mouse.row, -1);
+            }
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollDown => {
+                app.handle_scroll(mouse.column, mouse.row, 1);
+            }
             Event::Resize(_, _) => {}
             _ => {}
         }
@@ -234,7 +246,11 @@ fn terminal_output() -> Result<Box<dyn Write>> {
 
 fn leave_alternate_screen() {
     if let Ok(mut output) = terminal_output() {
-        let _ = execute!(output, LeaveAlternateScreen);
+        let _ = execute!(
+            output,
+            crossterm::event::DisableMouseCapture,
+            LeaveAlternateScreen
+        );
         let _ = output.flush();
     }
 }
@@ -247,7 +263,11 @@ impl TerminalSession {
     fn new() -> Result<Self> {
         let mut output = terminal_output()?;
         enable_raw_mode().context("failed to enable raw terminal mode")?;
-        if let Err(error) = execute!(output, EnterAlternateScreen) {
+        if let Err(error) = execute!(
+            output,
+            EnterAlternateScreen,
+            crossterm::event::EnableMouseCapture
+        ) {
             let _ = disable_raw_mode();
             return Err(error).context("failed to enter the alternate screen");
         }
@@ -266,7 +286,11 @@ impl Drop for TerminalSession {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let _ = self.terminal.show_cursor();
-        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        let _ = execute!(
+            self.terminal.backend_mut(),
+            crossterm::event::DisableMouseCapture,
+            LeaveAlternateScreen
+        );
         let _ = self.terminal.flush();
     }
 }

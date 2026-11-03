@@ -17,6 +17,10 @@
     "theme": {
       "$ref": "#/$defs/theme"
     },
+    "symbols": {
+      "$ref": "#/$defs/symbols"
+    },
+    "initial_focus": { "type": "string", "description": "ID of the control or button focused when the dialog opens." },
     "width": {
       "$ref": "#/$defs/dimension"
     },
@@ -35,6 +39,11 @@
       "minimum": 0,
       "maximum": 20,
       "default": 1
+    },
+    "fullscreen": {
+      "type": "boolean",
+      "default": false,
+      "description": "Fill the terminal and draw no outer dialog frame."
     },
     "children": {
       "type": "array",
@@ -114,6 +123,30 @@
         "input_background": { "$ref": "#/$defs/color" },
         "danger": { "$ref": "#/$defs/color" },
         "error": { "$ref": "#/$defs/color" }
+      }
+    },
+    "symbols": {
+      "type": "object",
+      "description": "Text markers used by Ratl controls. Override these to match a terminal font or visual theme.",
+      "additionalProperties": false,
+      "properties": {
+        "checkbox_checked": {"type":"string", "default":"[x]"},
+        "checkbox_unchecked": {"type":"string", "default":"[ ]"},
+        "radio_selected": {"type":"string", "default":"(*)"},
+        "radio_unselected": {"type":"string", "default":"( )"},
+        "radio_cursor": {"type":"string", "default":">"},
+        "select_selected": {"type":"string", "default":"(*)"},
+        "select_unselected": {"type":"string", "default":"( )"},
+        "slider_left": {"type":"string", "default":"["},
+        "slider_right": {"type":"string", "default":"]"},
+        "slider_filled": {"type":"string", "default":"█"},
+        "slider_empty": {"type":"string", "default":"░"},
+        "button_left": {"type":"string", "default":"[ "},
+        "button_right": {"type":"string", "default":" ]"},
+        "scroll_up": {"type":"string", "default":"↑"},
+        "scroll_down": {"type":"string", "default":"↓"},
+        "text_cursor": {"type":"string", "default":"▏"},
+        "separator": {"type":"string", "default":"─"}
       }
     },
     "dimension": {
@@ -234,9 +267,12 @@
       "required": ["type"],
       "properties": {
         "type": { "const": "box" },
+        "id": { "type": "string", "minLength": 1 },
         "title": { "type": "string" },
+        "search": { "type": "string", "enum": ["none", "fuzzy", "contains"], "default": "none", "description": "Adds a text field that filters child elements by their labels, IDs, titles, and choice labels." },
         "direction": { "$ref": "#/$defs/direction" },
         "border": { "$ref": "#/$defs/border" },
+        "width": { "type": ["integer", "string"], "description": "Fixed width when this box is a child of a row; flexible siblings share the rest." },
         "padding": { "type": "integer", "minimum": 0, "default": 1 },
         "gap": { "type": "integer", "minimum": 0, "default": 0 },
         "style": { "$ref": "#/$defs/style" },
@@ -313,6 +349,14 @@
           "items": { "$ref": "#/$defs/choice_option" }
         },
         "selected": { "type": "integer", "minimum": 0, "default": 0 },
+        "activation": {
+          "type": "string",
+          "enum": ["enter", "change", "immediate"],
+          "default": "enter",
+          "description": "With enter, arrow keys move a preview and Enter commits it. Change commits immediately. Immediate also submits on mouse selection."
+        },
+        "exit_on_enter": { "type": "boolean", "default": false, "description": "Submit the dialog when a radio option is committed with Enter or a mouse click." },
+        "start_unselected": { "type": "boolean", "default": true, "description": "Hide the selected marker until the user commits an option with Enter." },
         "style": { "$ref": "#/$defs/style" }
       }
     },

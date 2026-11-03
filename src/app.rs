@@ -1,13 +1,15 @@
 //! Runtime state, keyboard handling, and result serialization.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 use serde_json::{Map, Value};
 
-use crate::model::{ButtonAction, ChoiceOption, Dialog, Element};
+use crate::model::{ButtonAction, ChoiceOption, Dialog, Element, RadioActivation};
 
 /// A decoded image, kept in RGBA so the renderer can blend transparency over
 /// the dialog background.
@@ -98,12 +100,51 @@ pub enum KeyAction {
     Finish(Outcome),
 }
 
+#[derive(Debug, Clone)]
+pub enum MouseTarget {
+    Control(String),
+    ChoiceOption { id: String, index: usize },
+    Button(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct MouseRegion {
+    pub area: Rect,
+    pub target: MouseTarget,
+}
+
+/// An in-place numeric editor opened by Enter or a double click on a slider.
+#[derive(Debug, Clone)]
+pub struct SliderEdit {
+    pub id: String,
+    pub buffer: String,
+    pub cursor: usize,
+}
+
+#[derive(Debug, Clone)]
+struct SliderClick {
+    id: String,
+    at: Instant,
+}
+
 pub struct App {
     pub dialog: Dialog,
     pub states: HashMap<String, ControlState>,
     pub focusables: Vec<FocusTarget>,
     pub focus: usize,
     pub scroll: u16,
+    pub scroll_step: u16,
+    pub manual_scroll: bool,
+    pub mouse_regions: Vec<MouseRegion>,
+    pub radio_focus: HashMap<String, usize>,
+    radio_activation: HashMap<String, RadioActivation>,
+    radio_exit_on_enter: HashSet<String>,
+    pub radio_active: HashMap<String, bool>,
+    pub slider_edit: Option<SliderEdit>,
+    /// Option indexes visible under the active fuzzy/contains filter of the
+    /// surrounding searchable box, keyed by control id. Recomputed on draw.
+    pub visible_options: HashMap<String, Vec<usize>>,
+    last_slider_click: Option<SliderClick>,
     /// Decoded images keyed by the path exactly as it appears in the dialog.
     pub images: HashMap<String, Result<LoadedImage, String>>,
 }
@@ -115,17 +156,50 @@ impl App {
         let mut states = HashMap::new();
         let mut focusables = Vec::new();
         collect_state(&dialog.children, &mut states, &mut focusables);
+        let mut radio_focus = HashMap::new();
+        let mut radio_activation = HashMap::new();
+        let mut radio_exit_on_enter = HashSet::new();
+        let mut radio_active = HashMap::new();
+        collect_radios(
+            &dialog.children,
+            &mut radio_focus,
+            &mut radio_activation,
+            &mut radio_exit_on_enter,
+            &mut radio_active,
+        );
         for (index, _) in dialog.buttons.iter().enumerate() {
             focusables.push(FocusTarget::Button(index));
         }
+        let focus = dialog
+            .initial_focus
+            .as_ref()
+            .and_then(|wanted| {
+                focusables.iter().position(|target| match target {
+                    FocusTarget::Control(id) => id == wanted,
+                    FocusTarget::Button(index) => {
+                        dialog.buttons.get(*index).and_then(|b| b.id.as_ref()) == Some(wanted)
+                    }
+                })
+            })
+            .unwrap_or(0);
         let images = load_images(&dialog.children, dialog.base_dir.as_deref());
 
         Ok(Self {
             dialog,
             states,
             focusables,
-            focus: 0,
+            focus,
             scroll: 0,
+            scroll_step: 5,
+            manual_scroll: false,
+            mouse_regions: Vec::new(),
+            radio_focus,
+            radio_activation,
+            radio_exit_on_enter,
+            radio_active,
+            slider_edit: None,
+            visible_options: HashMap::new(),
+            last_slider_click: None,
             images,
         })
     }
@@ -153,6 +227,10 @@ impl App {
             && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
         {
             return KeyAction::Finish(self.finish(OutcomeAction::Cancel, None));
+        }
+
+        if self.slider_edit.is_some() {
+            return self.slider_edit_key(key);
         }
 
         match key.code {
@@ -184,6 +262,14 @@ impl App {
             }
             KeyCode::Right => {
                 self.horizontal_key(1);
+                return KeyAction::Continue;
+            }
+            KeyCode::PageUp => {
+                self.scroll_page(-1);
+                return KeyAction::Continue;
+            }
+            KeyCode::PageDown => {
+                self.scroll_page(1);
                 return KeyAction::Continue;
             }
             KeyCode::Home => {
@@ -222,9 +308,194 @@ impl App {
         KeyAction::Continue
     }
 
+    pub fn handle_mouse(&mut self, column: u16, row: u16) -> KeyAction {
+        let Some(region) = self
+            .mouse_regions
+            .iter()
+            .rev()
+            .find(|region| {
+                region
+                    .area
+                    .contains(ratatui::layout::Position::new(column, row))
+            })
+            .cloned()
+        else {
+            return KeyAction::Continue;
+        };
+
+        self.manual_scroll = false;
+        match region.target {
+            MouseTarget::Button(index) => {
+                if let Some(position) = self
+                    .focusables
+                    .iter()
+                    .position(|target| *target == FocusTarget::Button(index))
+                {
+                    self.focus = position;
+                }
+                self.activate_button(index)
+            }
+            MouseTarget::ChoiceOption { id, index } => {
+                if let Some(position) = self
+                    .focusables
+                    .iter()
+                    .position(|target| *target == FocusTarget::Control(id.clone()))
+                {
+                    self.focus = position;
+                }
+                let valid_choice = matches!(
+                    self.states.get(&id),
+                    Some(ControlState::Choice { options, .. }) if index < options.len()
+                );
+                if !valid_choice {
+                    return KeyAction::Continue;
+                }
+                if let Some(ControlState::Choice { selected, .. }) = self.states.get_mut(&id) {
+                    *selected = index;
+                }
+                if let Some(cursor) = self.radio_focus.get_mut(&id) {
+                    *cursor = index;
+                }
+                self.radio_active.insert(id.clone(), true);
+                if self.radio_exit_on_enter.contains(&id)
+                    || self.radio_activation.get(&id) == Some(&RadioActivation::Immediate)
+                {
+                    KeyAction::Finish(
+                        self.finish(OutcomeAction::Submit, Some(format!("__radio:{id}"))),
+                    )
+                } else {
+                    KeyAction::Continue
+                }
+            }
+            MouseTarget::Control(id) => {
+                if let Some(position) = self
+                    .focusables
+                    .iter()
+                    .position(|target| *target == FocusTarget::Control(id.clone()))
+                {
+                    self.focus = position;
+                }
+                if matches!(self.states.get(&id), Some(ControlState::Slider { .. })) {
+                    // Clicking the same slider twice in quick succession opens
+                    // the numeric editor instead of nudging the track value.
+                    let now = Instant::now();
+                    let double = self.last_slider_click.as_ref().is_some_and(|click| {
+                        click.id == id
+                            && now.duration_since(click.at) < Duration::from_millis(400)
+                    });
+                    self.last_slider_click = Some(SliderClick {
+                        id: id.clone(),
+                        at: now,
+                    });
+                    if double {
+                        self.begin_slider_edit(&id);
+                        return KeyAction::Continue;
+                    }
+                    if self
+                        .slider_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.id == id)
+                    {
+                        return KeyAction::Continue;
+                    }
+                } else {
+                    self.last_slider_click = None;
+                }
+                match self.states.get_mut(&id) {
+                    Some(ControlState::Bool(value)) => *value = !*value,
+                    Some(ControlState::Choice { options, selected }) => {
+                        *selected = cycle(*selected, 1, options.len());
+                    }
+                    Some(ControlState::Text { value, cursor, .. }) => {
+                        *cursor = value.chars().count();
+                    }
+                    Some(ControlState::Slider {
+                        value,
+                        min,
+                        max,
+                        step,
+                    }) => {
+                        let width = i64::from(region.area.width.saturating_sub(1).max(1));
+                        let offset = i64::from(column.saturating_sub(region.area.x)).min(width);
+                        let range = max.saturating_sub(*min);
+                        let raw = (*min).saturating_add(range.saturating_mul(offset) / width);
+                        let step = i64::from((*step).max(1));
+                        *value = (*min)
+                            .saturating_add(raw.saturating_sub(*min) / step * step)
+                            .clamp(*min, *max);
+                    }
+                    None => {}
+                }
+                KeyAction::Continue
+            }
+        }
+    }
+
+    pub fn handle_scroll(&mut self, _column: u16, _row: u16, direction: i32) {
+        self.scroll_by(direction.saturating_mul(3));
+    }
+
+    fn scroll_page(&mut self, direction: i32) {
+        self.scroll_by(direction.saturating_mul(i32::from(self.scroll_step)));
+    }
+
+    fn scroll_by(&mut self, delta: i32) {
+        self.manual_scroll = true;
+        if delta < 0 {
+            self.scroll = self
+                .scroll
+                .saturating_sub(delta.unsigned_abs().min(u32::from(u16::MAX)) as u16);
+        } else {
+            self.scroll = self
+                .scroll
+                .saturating_add(delta.min(i32::from(u16::MAX)) as u16);
+        }
+    }
+
     fn activate_focused(&mut self) -> KeyAction {
         match self.focusables.get(self.focus).cloned() {
             Some(FocusTarget::Button(index)) => self.activate_button(index),
+            Some(FocusTarget::Control(id))
+                if matches!(self.states.get(&id), Some(ControlState::Slider { .. })) =>
+            {
+                // Enter on a slider opens its numeric value editor; pressing
+                // Enter again applies the typed number.
+                self.begin_slider_edit(&id);
+                KeyAction::Continue
+            }
+            Some(FocusTarget::Control(id))
+                if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) =>
+            {
+                let selected = match self.states.get(&id) {
+                    Some(ControlState::Choice { options, selected }) => (*selected, options.len()),
+                    _ => return KeyAction::Continue,
+                };
+                let (selected, length) = selected;
+                let order = self.choice_order(&id, length);
+                let candidate = self
+                    .radio_focus
+                    .get(&id)
+                    .copied()
+                    .filter(|candidate| order.contains(candidate))
+                    .or_else(|| order.first().copied())
+                    .unwrap_or(selected);
+                if let Some(ControlState::Choice { selected, .. }) = self.states.get_mut(&id) {
+                    *selected = candidate;
+                }
+                if let Some(cursor) = self.radio_focus.get_mut(&id) {
+                    *cursor = candidate;
+                }
+                self.radio_active.insert(id.clone(), true);
+                if self.radio_exit_on_enter.contains(&id) {
+                    return KeyAction::Finish(
+                        self.finish(OutcomeAction::Submit, Some(format!("__radio:{id}"))),
+                    );
+                }
+                if candidate != selected {
+                    return KeyAction::Continue;
+                }
+                KeyAction::Finish(self.finish(OutcomeAction::Submit, None))
+            }
             Some(FocusTarget::Control(_)) | None => {
                 KeyAction::Finish(self.finish(OutcomeAction::Submit, None))
             }
@@ -273,9 +544,24 @@ impl App {
         let mut states = HashMap::new();
         let mut controls = Vec::new();
         collect_state(&self.dialog.children, &mut states, &mut controls);
+        self.radio_focus.clear();
+        self.radio_activation.clear();
+        self.radio_exit_on_enter.clear();
+        self.radio_active.clear();
+        collect_radios(
+            &self.dialog.children,
+            &mut self.radio_focus,
+            &mut self.radio_activation,
+            &mut self.radio_exit_on_enter,
+            &mut self.radio_active,
+        );
         self.states = states;
         self.focus = 0;
         self.scroll = 0;
+        self.manual_scroll = false;
+        self.slider_edit = None;
+        self.visible_options.clear();
+        self.last_slider_click = None;
     }
 
     fn move_focus(&mut self, delta: i32) {
@@ -285,35 +571,14 @@ impl App {
         let length = self.focusables.len() as i32;
         let next = (self.focus as i32 + delta).rem_euclid(length);
         self.focus = next as usize;
+        self.manual_scroll = false;
     }
 
     fn vertical_key(&mut self, delta: i32) {
-        let Some(target) = self.focusables.get(self.focus).cloned() else {
-            return;
-        };
-        match target {
-            FocusTarget::Control(id) => match self.states.get_mut(&id) {
-                Some(ControlState::Choice { options, selected }) => {
-                    *selected = cycle(*selected, delta, options.len());
-                }
-                Some(ControlState::Slider {
-                    value,
-                    min,
-                    max,
-                    step,
-                    ..
-                }) => {
-                    let next = if delta < 0 {
-                        value.saturating_sub(i64::from(*step))
-                    } else {
-                        value.saturating_add(i64::from(*step))
-                    };
-                    *value = next.clamp(*min, *max);
-                }
-                _ => self.move_focus(delta),
-            },
-            FocusTarget::Button(_) => self.move_focus(delta),
-        }
+        // Up/Down walk the focus through every control in the dialog. Choice
+        // cycling and slider changes stay on Left/Right so moving through a
+        // box never silently changes one of its values.
+        self.move_focus(delta);
     }
 
     fn horizontal_key(&mut self, delta: i32) {
@@ -321,33 +586,36 @@ impl App {
             return;
         };
         match target {
-            FocusTarget::Control(id) => match self.states.get_mut(&id) {
-                Some(ControlState::Choice { options, selected }) => {
-                    *selected = cycle(*selected, delta, options.len());
+            FocusTarget::Control(id) => {
+                if matches!(self.states.get(&id), Some(ControlState::Choice { .. })) {
+                    self.change_choice(&id, delta);
+                    return;
                 }
-                Some(ControlState::Slider {
-                    value,
-                    min,
-                    max,
-                    step,
-                    ..
-                }) => {
-                    let next = if delta < 0 {
-                        value.saturating_sub(i64::from(*step))
-                    } else {
-                        value.saturating_add(i64::from(*step))
-                    };
-                    *value = next.clamp(*min, *max);
-                }
-                Some(ControlState::Text { cursor, value, .. }) => {
-                    if delta < 0 {
-                        *cursor = cursor.saturating_sub(1);
-                    } else {
-                        *cursor = (*cursor + 1).min(value.chars().count());
+                match self.states.get_mut(&id) {
+                    Some(ControlState::Slider {
+                        value,
+                        min,
+                        max,
+                        step,
+                        ..
+                    }) => {
+                        let next = if delta < 0 {
+                            value.saturating_sub(i64::from(*step))
+                        } else {
+                            value.saturating_add(i64::from(*step))
+                        };
+                        *value = next.clamp(*min, *max);
                     }
+                    Some(ControlState::Text { cursor, value, .. }) => {
+                        if delta < 0 {
+                            *cursor = cursor.saturating_sub(1);
+                        } else {
+                            *cursor = (*cursor + 1).min(value.chars().count());
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             FocusTarget::Button(_) => self.move_focus(delta),
         }
     }
@@ -356,15 +624,36 @@ impl App {
         let Some(id) = self.focused_control().map(str::to_owned) else {
             return;
         };
+        if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) {
+            let (length, selected) = match self.states.get(&id) {
+                Some(ControlState::Choice { options, selected }) => (options.len(), *selected),
+                _ => return,
+            };
+            let order = self.choice_order(&id, length);
+            let target = if home {
+                order.first().copied().unwrap_or(selected)
+            } else {
+                order.last().copied().unwrap_or(selected)
+            };
+            if let Some(cursor) = self.radio_focus.get_mut(&id) {
+                *cursor = target;
+            }
+            return;
+        }
+        let length = match self.states.get(&id) {
+            Some(ControlState::Choice { options, .. }) => options.len(),
+            _ => 0,
+        };
+        let order = self.choice_order(&id, length);
         match self.states.get_mut(&id) {
             Some(ControlState::Text { value, cursor, .. }) => {
                 *cursor = if home { 0 } else { value.chars().count() };
             }
             Some(ControlState::Choice { options, selected }) => {
                 *selected = if home {
-                    0
+                    order.first().copied().unwrap_or(0)
                 } else {
-                    options.len().saturating_sub(1)
+                    order.last().copied().unwrap_or(options.len().saturating_sub(1))
                 };
             }
             Some(ControlState::Slider {
@@ -386,14 +675,155 @@ impl App {
                 }
                 if let Some(ControlState::Bool(value)) = self.states.get_mut(&id) {
                     *value = !*value;
-                } else if let Some(ControlState::Choice { options, selected }) =
-                    self.states.get_mut(&id)
-                {
-                    *selected = cycle(*selected, 1, options.len());
+                } else if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) {
+                    // Enter is the explicit commit key for deferred radio choices.
+                } else if matches!(self.states.get(&id), Some(ControlState::Choice { .. })) {
+                    self.change_choice(&id, 1);
                 }
                 None
             }
             None => None,
+        }
+    }
+
+    fn change_choice(&mut self, id: &str, delta: i32) {
+        let length = match self.states.get(id) {
+            Some(ControlState::Choice { options, .. }) => options.len(),
+            _ => return,
+        };
+        let order = self.choice_order(id, length);
+        if order.is_empty() {
+            return;
+        }
+        let deferred = self.radio_activation.get(id) == Some(&RadioActivation::Enter);
+        if deferred {
+            let selected = match self.states.get(id) {
+                Some(ControlState::Choice { selected, .. }) => *selected,
+                _ => return,
+            };
+            let cursor = self.radio_focus.entry(id.to_owned()).or_insert(selected);
+            let position = order
+                .iter()
+                .position(|candidate| candidate == cursor)
+                .unwrap_or(0);
+            *cursor = order[cycle(position, delta, order.len())];
+            return;
+        }
+
+        let selected = match self.states.get_mut(id) {
+            Some(ControlState::Choice { selected, .. }) => {
+                let position = order
+                    .iter()
+                    .position(|candidate| candidate == selected)
+                    .unwrap_or(0);
+                *selected = order[cycle(position, delta, order.len())];
+                *selected
+            }
+            _ => return,
+        };
+        if let Some(cursor) = self.radio_focus.get_mut(id) {
+            *cursor = selected;
+        }
+        if self.radio_activation.contains_key(id) {
+            self.radio_active.insert(id.to_owned(), true);
+        }
+    }
+
+    /// Option indexes in the order the user sees them. A searchable box can
+    /// hide options, and cycling must follow the filtered list, not the
+    /// original one.
+    fn choice_order(&self, id: &str, length: usize) -> Vec<usize> {
+        match self.visible_options.get(id) {
+            Some(order) if !order.is_empty() => order.clone(),
+            Some(_) => Vec::new(),
+            None => (0..length).collect(),
+        }
+    }
+
+    fn begin_slider_edit(&mut self, id: &str) {
+        if !matches!(self.states.get(id), Some(ControlState::Slider { .. })) {
+            return;
+        }
+        // Start from an empty buffer so typing a fresh number replaces the
+        // current value instead of appending to it.
+        self.slider_edit = Some(SliderEdit {
+            id: id.to_owned(),
+            cursor: 0,
+            buffer: String::new(),
+        });
+    }
+
+    fn slider_edit_key(&mut self, key: KeyEvent) -> KeyAction {
+        match key.code {
+            KeyCode::Esc => {
+                self.slider_edit = None;
+            }
+            KeyCode::Enter => {
+                self.commit_slider_edit();
+            }
+            KeyCode::Left => {
+                if let Some(edit) = &mut self.slider_edit {
+                    edit.cursor = edit.cursor.saturating_sub(1);
+                }
+            }
+            KeyCode::Right => {
+                if let Some(edit) = &mut self.slider_edit {
+                    edit.cursor = (edit.cursor + 1).min(edit.buffer.chars().count());
+                }
+            }
+            KeyCode::Home => {
+                if let Some(edit) = &mut self.slider_edit {
+                    edit.cursor = 0;
+                }
+            }
+            KeyCode::End => {
+                if let Some(edit) = &mut self.slider_edit {
+                    edit.cursor = edit.buffer.chars().count();
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(edit) = &mut self.slider_edit
+                    && edit.cursor > 0
+                {
+                    let end = char_to_byte(&edit.buffer, edit.cursor);
+                    let start = char_to_byte(&edit.buffer, edit.cursor - 1);
+                    edit.buffer.replace_range(start..end, "");
+                    edit.cursor -= 1;
+                }
+            }
+            KeyCode::Delete => {
+                if let Some(edit) = &mut self.slider_edit
+                    && edit.cursor < edit.buffer.chars().count()
+                {
+                    let start = char_to_byte(&edit.buffer, edit.cursor);
+                    let end = char_to_byte(&edit.buffer, edit.cursor + 1);
+                    edit.buffer.replace_range(start..end, "");
+                }
+            }
+            KeyCode::Char(character)
+                if character.is_ascii_digit() || matches!(character, '-' | '+') =>
+            {
+                if let Some(edit) = &mut self.slider_edit {
+                    let index = char_to_byte(&edit.buffer, edit.cursor);
+                    edit.buffer.insert(index, character);
+                    edit.cursor += 1;
+                }
+            }
+            _ => {}
+        }
+        KeyAction::Continue
+    }
+
+    fn commit_slider_edit(&mut self) {
+        let Some(edit) = self.slider_edit.take() else {
+            return;
+        };
+        if let Ok(parsed) = edit.buffer.trim().parse::<i64>()
+            && let Some(ControlState::Slider {
+                value, min, max, ..
+            }) = self.states.get_mut(&edit.id)
+        {
+            *value = parsed.clamp(*min, *max);
         }
     }
 
@@ -540,6 +970,36 @@ fn expand_home(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+fn collect_radios(
+    elements: &[Element],
+    focus: &mut HashMap<String, usize>,
+    activation: &mut HashMap<String, RadioActivation>,
+    exit_on_enter: &mut HashSet<String>,
+    active: &mut HashMap<String, bool>,
+) {
+    for element in elements {
+        if let Element::Radio {
+            id,
+            selected,
+            activation: behavior,
+            exit_on_enter: exit,
+            start_unselected,
+            ..
+        } = element
+        {
+            focus.insert(id.clone(), *selected);
+            activation.insert(id.clone(), *behavior);
+            if *exit {
+                exit_on_enter.insert(id.clone());
+            }
+            active.insert(id.clone(), !*start_unselected);
+        }
+        if let Some(children) = element.children() {
+            collect_radios(children, focus, activation, exit_on_enter, active);
+        }
+    }
+}
+
 fn collect_state(
     elements: &[Element],
     states: &mut HashMap<String, ControlState>,
@@ -547,6 +1007,22 @@ fn collect_state(
 ) {
     for element in elements {
         match element {
+            Element::Box {
+                id: Some(id),
+                search,
+                ..
+            } if *search != crate::model::SearchMode::None => {
+                let search_id = format!("__ratl_search_{id}");
+                states.insert(
+                    search_id.clone(),
+                    ControlState::Text {
+                        value: String::new(),
+                        cursor: 0,
+                        max_length: Some(128),
+                    },
+                );
+                focusables.push(FocusTarget::Control(search_id));
+            }
             Element::Checkbox { id, checked, .. } => {
                 states.insert(id.clone(), ControlState::Bool(*checked));
                 focusables.push(FocusTarget::Control(id.clone()));
@@ -700,7 +1176,7 @@ mod tests {
         let dialog: Dialog = serde_json::from_str(
             r#"{
                 "children": [
-                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1}
+                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1,"activation":"change"}
                 ]
             }"#,
         )
@@ -715,6 +1191,74 @@ mod tests {
         assert_eq!(
             app.state("mode").map(ControlState::to_json),
             Some(Value::String("a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn up_and_down_move_focus_instead_of_changing_a_choice() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1,"activation":"change"},
+                    {"type":"checkbox","id":"loud","label":"Loud"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.focused_control(), Some("loud"));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("b".to_owned()))
+        );
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.focused_control(), Some("mode"));
+    }
+
+    #[test]
+    fn enter_twice_sets_a_slider_value() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"slider","id":"level","min":0,"max":2000,"value":100}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.slider_edit.is_some());
+        for character in "937".chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.slider_edit.is_none());
+        assert_eq!(
+            app.state("level").map(ControlState::to_json),
+            Some(Value::from(937))
+        );
+    }
+
+    #[test]
+    fn slider_numeric_entry_clamps_to_its_range() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"slider","id":"level","min":0,"max":100,"value":50}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Enter));
+        for character in "150".chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            app.state("level").map(ControlState::to_json),
+            Some(Value::from(100))
         );
     }
 }

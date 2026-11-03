@@ -90,14 +90,27 @@ ratl --schema > schema.json
 | Key | Action |
 | --- | --- |
 | `Tab` / `Shift+Tab` | Move focus |
-| `Up` / `Down` | Change radio/select/slider, otherwise move focus |
+| `Up` / `Down` | Move focus through the whole dialog (never changes a value) |
 | `Left` / `Right` | Change choice/slider, or move the text cursor |
 | `Space` | Toggle a checkbox, cycle a choice, or press a button |
-| `Home` / `End` | Jump to start/end of a field or range |
-| `Enter` | Submit the dialog (or activate the focused button) |
+| `Home` / `End` | Jump to start/end of a field, choice list, or range |
+| `Enter` | Activate the focused control/button, or submit the dialog |
 | `Esc` / `Ctrl+C` | Cancel |
 
-Long content scrolls automatically to keep the focused control visible.
+Pressing `Enter` on a slider (or double-clicking it) opens an inline numeric
+editor. Type a value and press `Enter` again to apply it; `Esc` closes the
+editor without changing anything. Typed values are clamped to the slider's
+`min`/`max`.
+
+Long content scrolls automatically to keep the focused control visible. Use Page Up/Page Down or the mouse wheel to scroll manually; changing focus resumes automatic scrolling.
+
+## Mouse
+
+Mouse input works in terminals that support the xterm mouse protocol. Click a
+field to focus it, a checkbox to toggle it, a radio/select option to choose it,
+a slider track to set its value, or a footer button to activate it. Double-click
+a slider to type an exact value. Text fields receive focus at the end of their
+current value and can then be edited with the keyboard.
 
 ## JSON output
 
@@ -116,14 +129,16 @@ controlling terminal exits `2` with a diagnostic on stderr.
 The document is a tree of elements:
 
 - **Containers**: `column`, `row`, `grid`, and `box` (a bordered container
-  with a title, padding, gap, and a `column`/`row` direction).
+  with a title, padding, gap, and a `column`/`row` direction). A box inside a
+  row may set `width` (cells or a percentage) to keep a fixed size while its
+  siblings share the remaining space.
 - **Text**: `label`, `separator`, `spacer`.
 - **Images**: `image` (PNG, JPEG, WebP, GIF, BMP, TIFF).
 - **Controls**: `checkbox`, `radio`, `text`, `select`, `slider`.
 - **Buttons**: a footer array with `submit`, `cancel`, and `reset` actions.
 
 Rows and grids divide their available width evenly. Columns allocate the
-natural height of each child. Long forms are vertically scrollable.
+natural height of each child. Long forms support Page Up/Page Down and mouse-wheel scrolling, while focus navigation keeps controls visible.
 
 ### Minimal example
 
@@ -181,16 +196,51 @@ and does not need sixel or Kitty support.
     { "label": "Normal", "value": "normal" },
     { "label": "Safe", "value": "safe" }
   ],
-  "selected": 0
+  "selected": 0,
+  "activation": "enter"
 }
 ```
 
+Radio controls start without an active marker, even when they receive keyboard
+focus. Arrow keys move a neutral cursor marker; Enter commits the keyboard
+preview. Mouse clicks commit the clicked option immediately. A committed marker
+stays active while the cursor moves. Set `"start_unselected": false` to show the
+configured `selected` value as active on startup. Set `"exit_on_enter": true`
+to submit the dialog after Enter or a mouse click commits an option. Set
+`"initial_focus"` to a control or button ID to choose the initial keyboard focus.
+
 `select` uses the same option format. It shows a scrolling window of up to
 eight options, marks the current choice, and adds a `[current/total]` count to
-the label when the list is longer. `Up`/`Down` changes the choice. `text`
+the label when the list is longer. `Left`/`Right` changes the choice. `text`
 supports `placeholder`, `password`, and `max_length`. `slider` supports `min`,
-`max`, `step`, and `value`. Every interactive control needs a unique `id`; that
+`max`, `step`, and `value`; values are `i64`, so large ranges such as a raw
+backlight level are supported. Every interactive control needs a unique `id`; that
 id becomes the key in the result object.
+
+### Control symbols
+
+Override the dialog-level `symbols` object to change the text markers used by
+controls and buttons. Omitted fields keep their defaults.
+
+```json
+{
+  "symbols": {
+    "checkbox_checked": "●",
+    "checkbox_unchecked": "○",
+    "radio_selected": "●",
+    "radio_unselected": "○",
+    "select_selected": "›",
+    "select_unselected": " ",
+    "slider_left": "",
+    "slider_right": "",
+    "slider_filled": "━",
+    "slider_empty": "─",
+    "button_left": "",
+    "button_right": ""
+  },
+  "children": [{"type":"label", "text":"Theme preview"}]
+}
+```
 
 ### Theming
 
@@ -221,3 +271,17 @@ built-in default is a forest-green palette; a document `theme` replaces it.
 Individual elements also accept a `style` object with `fg`, `bg`, `bold`,
 `italic`, `underlined`, and `dim`. `schema.json` is the authoritative list of
 fields and defaults.
+
+### Searchable boxes
+
+Boxes may set `search` to `fuzzy` or `contains` and must then have an `id`. Ratl
+adds a query field that filters child element labels, IDs, titles, and choices.
+Radio and select controls keep their place and filter their individual options,
+so searching a long category or theme list narrows the choices in place. The
+field ID is `__ratl_search_<box-id>`.
+
+### Fullscreen dialogs
+
+Set `"fullscreen": true` to draw the dialog across the entire terminal without
+the outer border and title card. This is useful for settings applications that
+compose their own layout from nested boxes, backgrounds, and padding.
