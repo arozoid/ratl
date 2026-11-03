@@ -91,8 +91,8 @@ ratl --schema > schema.json
 | --- | --- |
 | `Tab` / `Shift+Tab` | Move focus |
 | `Up` / `Down` | Move focus through the whole dialog (never changes a value) |
-| `Left` / `Right` | Change choice/slider, or move the text cursor |
-| `Space` | Toggle a checkbox, cycle a choice, or press a button |
+| `Left` / `Right` | Move focus through controls; adjust a slider or move the text cursor |
+| `Space` | Toggle a checkbox, preview/cycle a choice, or press a button |
 | `Home` / `End` | Jump to start/end of a field, choice list, or range |
 | `Enter` | Activate the focused control/button, or submit the dialog |
 | `Esc` / `Ctrl+C` | Cancel |
@@ -100,7 +100,7 @@ ratl --schema > schema.json
 Pressing `Enter` on a slider (or double-clicking it) opens an inline numeric
 editor. Type a value and press `Enter` again to apply it; `Esc` closes the
 editor without changing anything. Typed values are clamped to the slider's
-`min`/`max`.
+`min`/`max`, including ranges above 100.
 
 Long content scrolls automatically to keep the focused control visible. Use Page Up/Page Down or the mouse wheel to scroll manually; changing focus resumes automatic scrolling.
 

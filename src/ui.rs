@@ -1116,11 +1116,11 @@ fn render_element(
                 );
                 return;
             }
-            let span = max.saturating_sub(*min);
+            let span = i128::from(*max) - i128::from(*min);
             let progress = if span <= 0 {
                 1.0
             } else {
-                (value - *min) as f64 / span as f64
+                (i128::from(value) - i128::from(*min)) as f64 / span as f64
             }
             .clamp(0.0, 1.0);
             let value_text = value.to_string();

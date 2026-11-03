@@ -415,14 +415,14 @@ impl App {
                         max,
                         step,
                     }) => {
-                        let width = i64::from(region.area.width.saturating_sub(1).max(1));
-                        let offset = i64::from(column.saturating_sub(region.area.x)).min(width);
-                        let range = max.saturating_sub(*min);
-                        let raw = (*min).saturating_add(range.saturating_mul(offset) / width);
-                        let step = i64::from((*step).max(1));
-                        *value = (*min)
-                            .saturating_add(raw.saturating_sub(*min) / step * step)
-                            .clamp(*min, *max);
+                        let width = i128::from(region.area.width.saturating_sub(1).max(1));
+                        let offset = i128::from(column.saturating_sub(region.area.x)).min(width);
+                        let min = i128::from(*min);
+                        let max = i128::from(*max);
+                        let raw = min + (max - min) * offset / width;
+                        let step = i128::from((*step).max(1));
+                        let snapped = min + (raw - min) / step * step;
+                        *value = snapped.clamp(min, max) as i64;
                     }
                     None => {}
                 }
@@ -588,7 +588,14 @@ impl App {
         match target {
             FocusTarget::Control(id) => {
                 if matches!(self.states.get(&id), Some(ControlState::Choice { .. })) {
-                    self.change_choice(&id, delta);
+                    self.move_focus(delta);
+                    return;
+                }
+                if !matches!(
+                    self.states.get(&id),
+                    Some(ControlState::Slider { .. } | ControlState::Text { .. })
+                ) {
+                    self.move_focus(delta);
                     return;
                 }
                 match self.states.get_mut(&id) {
@@ -676,7 +683,7 @@ impl App {
                 if let Some(ControlState::Bool(value)) = self.states.get_mut(&id) {
                     *value = !*value;
                 } else if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) {
-                    // Enter is the explicit commit key for deferred radio choices.
+                    self.change_choice(&id, 1);
                 } else if matches!(self.states.get(&id), Some(ControlState::Choice { .. })) {
                     self.change_choice(&id, 1);
                 }
@@ -1172,25 +1179,29 @@ mod tests {
     }
 
     #[test]
-    fn choices_cycle_with_arrows() {
+    fn choice_arrows_move_focus_instead_of_cycling_options() {
         let dialog: Dialog = serde_json::from_str(
             r#"{
                 "children": [
-                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1,"activation":"change"}
+                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1,"activation":"change"},
+                    {"type":"checkbox","id":"enabled","label":"Enabled"}
                 ]
             }"#,
         )
         .unwrap();
         let mut app = App::new(dialog).unwrap();
         app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.focused_control(), Some("enabled"));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("b".to_owned()))
+        );
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.focused_control(), Some("mode"));
+        app.handle_key(key(KeyCode::Char(' ')));
         assert_eq!(
             app.state("mode").map(ControlState::to_json),
             Some(Value::String("c".to_owned()))
-        );
-        app.handle_key(key(KeyCode::Right));
-        assert_eq!(
-            app.state("mode").map(ControlState::to_json),
-            Some(Value::String("a".to_owned()))
         );
     }
 
@@ -1217,14 +1228,15 @@ mod tests {
     }
 
     #[test]
-    fn enter_twice_sets_a_slider_value() {
-        let dialog: Dialog = serde_json::from_str(
-            r#"{
+    fn enter_twice_sets_a_slider_value_above_one_hundred() {
+        let dialog: Dialog = serde_json::from_str(&format!(
+            r#"{{
                 "children": [
-                    {"type":"slider","id":"level","min":0,"max":2000,"value":100}
+                    {{"type":"slider","id":"level","min":0,"max":{},"value":100}}
                 ]
-            }"#,
-        )
+            }}"#,
+            i64::MAX
+        ))
         .unwrap();
         let mut app = App::new(dialog).unwrap();
         app.handle_key(key(KeyCode::Enter));
@@ -1234,6 +1246,34 @@ mod tests {
         }
         app.handle_key(key(KeyCode::Enter));
         assert!(app.slider_edit.is_none());
+        assert_eq!(
+            app.state("level").map(ControlState::to_json),
+            Some(Value::from(937))
+        );
+    }
+
+    #[test]
+    fn double_click_opens_slider_numeric_entry() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"slider","id":"level","min":0,"max":2000,"value":100}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 20, 1),
+            target: MouseTarget::Control("level".to_owned()),
+        });
+        app.handle_mouse(10, 0);
+        app.handle_mouse(10, 0);
+        assert!(app.slider_edit.is_some());
+        for character in "937".chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+        app.handle_key(key(KeyCode::Enter));
         assert_eq!(
             app.state("level").map(ControlState::to_json),
             Some(Value::from(937))
