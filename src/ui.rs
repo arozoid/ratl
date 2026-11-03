@@ -236,6 +236,7 @@ fn filter_search_element(
             label,
             options,
             selected,
+            navigation,
             activation,
             exit_on_enter,
             start_unselected,
@@ -262,6 +263,7 @@ fn filter_search_element(
                 label: label.clone(),
                 options: filtered,
                 selected,
+                navigation: *navigation,
                 activation: *activation,
                 exit_on_enter: *exit_on_enter,
                 start_unselected: *start_unselected,
@@ -273,6 +275,7 @@ fn filter_search_element(
             label,
             options,
             selected,
+            navigation,
             style,
         } => {
             let kept: Vec<usize> = options
@@ -296,6 +299,7 @@ fn filter_search_element(
                 label: label.clone(),
                 options: filtered,
                 selected,
+                navigation: *navigation,
                 style: style.clone(),
             })
         }
@@ -614,10 +618,10 @@ fn render_element(
             ..
         } => {
             let base = style.apply(context.app.dialog.theme.base());
-            let borders = if *border == BorderStyle::None {
-                Borders::NONE
-            } else {
-                Borders::ALL
+            let borders = match border {
+                BorderStyle::None => Borders::NONE,
+                BorderStyle::Left => Borders::LEFT,
+                _ => Borders::ALL,
             };
             let mut block = Block::default()
                 .borders(borders)
@@ -917,6 +921,7 @@ fn render_element(
             options,
             selected,
             style,
+            ..
         } => {
             context.focus_rects.insert(id.clone(), area);
             let current = match context.app.state(id) {
@@ -1116,11 +1121,11 @@ fn render_element(
                 );
                 return;
             }
-            let span = max.saturating_sub(*min);
+            let span = i128::from(*max) - i128::from(*min);
             let progress = if span <= 0 {
                 1.0
             } else {
-                (value - *min) as f64 / span as f64
+                (i128::from(value) - i128::from(*min)) as f64 / span as f64
             }
             .clamp(0.0, 1.0);
             let value_text = value.to_string();
@@ -1530,8 +1535,16 @@ fn element_height(element: &Element, width: u16) -> u16 {
             children,
             ..
         } => {
-            let border_height = if *border == BorderStyle::None { 0 } else { 2 };
-            let horizontal = if *border == BorderStyle::None { 0 } else { 2 };
+            let border_height = if matches!(border, BorderStyle::None | BorderStyle::Left) {
+                0
+            } else {
+                2
+            };
+            let horizontal = match border {
+                BorderStyle::None => 0,
+                BorderStyle::Left => 1,
+                _ => 2,
+            };
             let inner_width = width
                 .saturating_sub(horizontal)
                 .saturating_sub(padding.saturating_mul(2))
@@ -1874,5 +1887,45 @@ mod tests {
         ];
         assert_eq!(split_child_widths(&children, 80, 0), vec![20, 60]);
         assert_eq!(split_child_widths(&children, 80, 2), vec![20, 58]);
+    }
+
+    #[test]
+    fn left_border_draws_only_the_separator_side() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "fullscreen": true,
+            "padding": 0,
+            "children": [{
+                "type": "row",
+                "gap": 0,
+                "children": [
+                    {
+                        "type": "box",
+                        "width": 8,
+                        "border": "none",
+                        "padding": 1,
+                        "style": {"bg": "#1f2420"},
+                        "children": [{"type": "label", "text": "menu"}]
+                    },
+                    {
+                        "type": "box",
+                        "border": "left",
+                        "padding": 1,
+                        "children": [{"type": "label", "text": "page"}]
+                    }
+                ]
+            }],
+            "buttons": []
+        }))
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let backend = TestBackend::new(40, 8);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+        assert_eq!(
+            terminal.backend().buffer()[(8, 0)].symbol(),
+            "│"
+        );
+        assert_eq!(terminal.backend().buffer()[(10, 1)].symbol(), "p");
     }
 }

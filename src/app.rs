@@ -9,7 +9,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use serde_json::{Map, Value};
 
-use crate::model::{ButtonAction, ChoiceOption, Dialog, Element, RadioActivation};
+use crate::model::{
+    ButtonAction, ChoiceOption, Dialog, Element, OptionNavigation, RadioActivation,
+};
 
 /// A decoded image, kept in RGBA so the renderer can blend transparency over
 /// the dialog background.
@@ -138,12 +140,15 @@ pub struct App {
     pub mouse_regions: Vec<MouseRegion>,
     pub radio_focus: HashMap<String, usize>,
     radio_activation: HashMap<String, RadioActivation>,
+    option_navigation: HashMap<String, OptionNavigation>,
     radio_exit_on_enter: HashSet<String>,
     pub radio_active: HashMap<String, bool>,
     pub slider_edit: Option<SliderEdit>,
     /// Option indexes visible under the active fuzzy/contains filter of the
     /// surrounding searchable box, keyed by control id. Recomputed on draw.
     pub visible_options: HashMap<String, Vec<usize>>,
+    search_scopes: HashMap<String, String>,
+    search_ids: Vec<String>,
     last_slider_click: Option<SliderClick>,
     /// Decoded images keyed by the path exactly as it appears in the dialog.
     pub images: HashMap<String, Result<LoadedImage, String>>,
@@ -156,14 +161,24 @@ impl App {
         let mut states = HashMap::new();
         let mut focusables = Vec::new();
         collect_state(&dialog.children, &mut states, &mut focusables);
+        let mut search_scopes = HashMap::new();
+        let mut search_ids = Vec::new();
+        collect_search_scopes(
+            &dialog.children,
+            None,
+            &mut search_scopes,
+            &mut search_ids,
+        );
         let mut radio_focus = HashMap::new();
         let mut radio_activation = HashMap::new();
+        let mut option_navigation = HashMap::new();
         let mut radio_exit_on_enter = HashSet::new();
         let mut radio_active = HashMap::new();
         collect_radios(
             &dialog.children,
             &mut radio_focus,
             &mut radio_activation,
+            &mut option_navigation,
             &mut radio_exit_on_enter,
             &mut radio_active,
         );
@@ -195,10 +210,13 @@ impl App {
             mouse_regions: Vec::new(),
             radio_focus,
             radio_activation,
+            option_navigation,
             radio_exit_on_enter,
             radio_active,
             slider_edit: None,
             visible_options: HashMap::new(),
+            search_scopes,
+            search_ids,
             last_slider_click: None,
             images,
         })
@@ -231,6 +249,21 @@ impl App {
 
         if self.slider_edit.is_some() {
             return self.slider_edit_key(key);
+        }
+
+        if let KeyCode::Char(character) = key.code
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && self.dialog.search_shortcut.as_deref() == Some(character.to_string().as_str())
+            && !matches!(
+                self.focused_control()
+                    .and_then(|id| self.state(id)),
+                Some(ControlState::Text { .. })
+            )
+            && self.focus_search()
+        {
+            return KeyAction::Continue;
         }
 
         match key.code {
@@ -415,14 +448,14 @@ impl App {
                         max,
                         step,
                     }) => {
-                        let width = i64::from(region.area.width.saturating_sub(1).max(1));
-                        let offset = i64::from(column.saturating_sub(region.area.x)).min(width);
-                        let range = max.saturating_sub(*min);
-                        let raw = (*min).saturating_add(range.saturating_mul(offset) / width);
-                        let step = i64::from((*step).max(1));
-                        *value = (*min)
-                            .saturating_add(raw.saturating_sub(*min) / step * step)
-                            .clamp(*min, *max);
+                        let width = i128::from(region.area.width.saturating_sub(1).max(1));
+                        let offset = i128::from(column.saturating_sub(region.area.x)).min(width);
+                        let min = i128::from(*min);
+                        let max = i128::from(*max);
+                        let raw = min + (max - min) * offset / width;
+                        let step = i128::from((*step).max(1));
+                        let snapped = min + (raw - min) / step * step;
+                        *value = snapped.clamp(min, max) as i64;
                     }
                     None => {}
                 }
@@ -454,7 +487,10 @@ impl App {
 
     fn activate_focused(&mut self) -> KeyAction {
         match self.focusables.get(self.focus).cloned() {
-            Some(FocusTarget::Button(index)) => self.activate_button(index),
+            Some(FocusTarget::Button(index)) if self.dialog.enter_submits => {
+                self.activate_button(index)
+            }
+            Some(FocusTarget::Button(_)) => KeyAction::Continue,
             Some(FocusTarget::Control(id))
                 if matches!(self.states.get(&id), Some(ControlState::Slider { .. })) =>
             {
@@ -491,11 +527,15 @@ impl App {
                         self.finish(OutcomeAction::Submit, Some(format!("__radio:{id}"))),
                     );
                 }
+                if !self.dialog.enter_submits {
+                    return KeyAction::Continue;
+                }
                 if candidate != selected {
                     return KeyAction::Continue;
                 }
                 KeyAction::Finish(self.finish(OutcomeAction::Submit, None))
             }
+            Some(FocusTarget::Control(_)) if !self.dialog.enter_submits => KeyAction::Continue,
             Some(FocusTarget::Control(_)) | None => {
                 KeyAction::Finish(self.finish(OutcomeAction::Submit, None))
             }
@@ -546,12 +586,14 @@ impl App {
         collect_state(&self.dialog.children, &mut states, &mut controls);
         self.radio_focus.clear();
         self.radio_activation.clear();
+        self.option_navigation.clear();
         self.radio_exit_on_enter.clear();
         self.radio_active.clear();
         collect_radios(
             &self.dialog.children,
             &mut self.radio_focus,
             &mut self.radio_activation,
+            &mut self.option_navigation,
             &mut self.radio_exit_on_enter,
             &mut self.radio_active,
         );
@@ -574,11 +616,106 @@ impl App {
         self.manual_scroll = false;
     }
 
+    fn focus_search(&mut self) -> bool {
+        let scoped = self
+            .focused_control()
+            .and_then(|id| self.search_scopes.get(id))
+            .cloned();
+        let target = scoped
+            .or_else(|| self.search_ids.first().cloned())
+            .and_then(|id| {
+                self.focusables
+                    .iter()
+                    .position(|target| *target == FocusTarget::Control(id.clone()))
+                    .map(|position| (id, position))
+            });
+        let Some((id, position)) = target else {
+            return false;
+        };
+        self.focus = position;
+        if let Some(ControlState::Text { value, cursor, .. }) = self.states.get_mut(&id) {
+            *cursor = value.chars().count();
+        }
+        self.manual_scroll = false;
+        true
+    }
+
     fn vertical_key(&mut self, delta: i32) {
-        // Up/Down walk the focus through every control in the dialog. Choice
-        // cycling and slider changes stay on Left/Right so moving through a
-        // box never silently changes one of its values.
-        self.move_focus(delta);
+        let Some(FocusTarget::Control(id)) = self.focusables.get(self.focus).cloned() else {
+            self.move_focus(delta);
+            return;
+        };
+        let navigation = self.option_navigation.get(&id).copied().unwrap_or_default();
+        if navigation == OptionNavigation::Focus {
+            self.move_focus(delta);
+            return;
+        }
+
+        let Some(ControlState::Choice { options, selected }) = self.states.get(&id) else {
+            self.move_focus(delta);
+            return;
+        };
+        let order = self.choice_order(&id, options.len());
+        if order.is_empty() {
+            self.move_focus(delta);
+            return;
+        }
+        let current = if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) {
+            self.radio_focus.get(&id).copied().unwrap_or(*selected)
+        } else {
+            *selected
+        };
+        let position = order.iter().position(|candidate| *candidate == current);
+        let target = match (navigation, position, delta.cmp(&0)) {
+            (OptionNavigation::Options, position, direction) => {
+                let position = position.unwrap_or_else(|| {
+                    if direction.is_gt() {
+                        order.len() - 1
+                    } else {
+                        0
+                    }
+                });
+                Some(order[cycle(position, delta, order.len())])
+            }
+            (OptionNavigation::OptionsThenFocus, None, direction) => Some(if direction.is_gt() {
+                order[0]
+            } else {
+                order.last().copied().unwrap_or(order[0])
+            }),
+            (OptionNavigation::OptionsThenFocus, Some(position), direction)
+                if direction.is_gt() && position + 1 < order.len() =>
+            {
+                Some(order[position + 1])
+            }
+            (OptionNavigation::OptionsThenFocus, Some(position), direction)
+                if direction.is_lt() && position > 0 =>
+            {
+                Some(order[position - 1])
+            }
+            (OptionNavigation::OptionsThenFocus, Some(_), _) => {
+                self.move_focus(delta);
+                None
+            }
+            (OptionNavigation::Focus, _, _) => None,
+        };
+        if let Some(target) = target {
+            self.move_choice_cursor(&id, target);
+        }
+    }
+
+    fn move_choice_cursor(&mut self, id: &str, target: usize) {
+        if self.radio_activation.get(id) == Some(&RadioActivation::Enter) {
+            self.radio_focus.insert(id.to_owned(), target);
+        } else if let Some(ControlState::Choice { selected, .. }) = self.states.get_mut(id) {
+            *selected = target;
+            if let Some(cursor) = self.radio_focus.get_mut(id) {
+                *cursor = target;
+            }
+            if self.radio_activation.contains_key(id) {
+                self.radio_active.insert(id.to_owned(), true);
+            }
+        }
+        self.manual_scroll = false;
     }
 
     fn horizontal_key(&mut self, delta: i32) {
@@ -588,7 +725,14 @@ impl App {
         match target {
             FocusTarget::Control(id) => {
                 if matches!(self.states.get(&id), Some(ControlState::Choice { .. })) {
-                    self.change_choice(&id, delta);
+                    self.move_focus(delta);
+                    return;
+                }
+                if !matches!(
+                    self.states.get(&id),
+                    Some(ControlState::Slider { .. } | ControlState::Text { .. })
+                ) {
+                    self.move_focus(delta);
                     return;
                 }
                 match self.states.get_mut(&id) {
@@ -676,7 +820,7 @@ impl App {
                 if let Some(ControlState::Bool(value)) = self.states.get_mut(&id) {
                     *value = !*value;
                 } else if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) {
-                    // Enter is the explicit commit key for deferred radio choices.
+                    self.change_choice(&id, 1);
                 } else if matches!(self.states.get(&id), Some(ControlState::Choice { .. })) {
                     self.change_choice(&id, 1);
                 }
@@ -974,6 +1118,7 @@ fn collect_radios(
     elements: &[Element],
     focus: &mut HashMap<String, usize>,
     activation: &mut HashMap<String, RadioActivation>,
+    option_navigations: &mut HashMap<String, OptionNavigation>,
     exit_on_enter: &mut HashSet<String>,
     active: &mut HashMap<String, bool>,
 ) {
@@ -982,6 +1127,7 @@ fn collect_radios(
             id,
             selected,
             activation: behavior,
+            navigation: option_navigation,
             exit_on_enter: exit,
             start_unselected,
             ..
@@ -989,13 +1135,59 @@ fn collect_radios(
         {
             focus.insert(id.clone(), *selected);
             activation.insert(id.clone(), *behavior);
+            option_navigations.insert(id.clone(), *option_navigation);
             if *exit {
                 exit_on_enter.insert(id.clone());
             }
             active.insert(id.clone(), !*start_unselected);
         }
+        if let Element::Select {
+            id,
+            navigation: option_navigation,
+            ..
+        } = element
+        {
+            option_navigations.insert(id.clone(), *option_navigation);
+        }
         if let Some(children) = element.children() {
-            collect_radios(children, focus, activation, exit_on_enter, active);
+            collect_radios(
+                children,
+                focus,
+                activation,
+                option_navigations,
+                exit_on_enter,
+                active,
+            );
+        }
+    }
+}
+
+fn collect_search_scopes(
+    elements: &[Element],
+    current_scope: Option<&str>,
+    scopes: &mut HashMap<String, String>,
+    search_ids: &mut Vec<String>,
+) {
+    for element in elements {
+        let scope = match element {
+            Element::Box {
+                id: Some(id),
+                search,
+                ..
+            } if *search != crate::model::SearchMode::None => {
+                let search_id = format!("__ratl_search_{id}");
+                scopes.insert(search_id.clone(), search_id.clone());
+                search_ids.push(search_id.clone());
+                Some(search_id)
+            }
+            _ => current_scope.map(str::to_owned),
+        };
+
+        if let (Some(control_id), Some(scope)) = (element.control_id(), scope.as_ref()) {
+            scopes.insert(control_id.to_owned(), scope.clone());
+        }
+        if let Some(children) = element.children() {
+            collect_search_scopes(children, scope.as_deref(), scopes, search_ids);
         }
     }
 }
@@ -1172,22 +1364,177 @@ mod tests {
     }
 
     #[test]
-    fn choices_cycle_with_arrows() {
+    fn choice_arrows_move_focus_instead_of_cycling_options() {
         let dialog: Dialog = serde_json::from_str(
             r#"{
                 "children": [
-                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1,"activation":"change"}
+                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1,"activation":"change"},
+                    {"type":"checkbox","id":"enabled","label":"Enabled"}
                 ]
             }"#,
         )
         .unwrap();
         let mut app = App::new(dialog).unwrap();
         app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.focused_control(), Some("enabled"));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("b".to_owned()))
+        );
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.focused_control(), Some("mode"));
+        app.handle_key(key(KeyCode::Char(' ')));
         assert_eq!(
             app.state("mode").map(ControlState::to_json),
             Some(Value::String("c".to_owned()))
         );
-        app.handle_key(key(KeyCode::Right));
+    }
+
+    #[test]
+    fn enter_can_commit_radio_without_submitting_dialog() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "enter_submits": false,
+                "children": [
+                    {"type":"radio","id":"mode","options":["a","b","c"],"activation":"enter"}
+                ],
+                "buttons": [{"label":"Apply","action":"submit"}]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Down));
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Enter)),
+            KeyAction::Continue
+        ));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("b".to_owned()))
+        );
+        app.handle_key(key(KeyCode::Tab));
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Enter)),
+            KeyAction::Continue
+        ));
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 10, 1),
+            target: MouseTarget::Button(0),
+        });
+        assert!(matches!(
+            app.handle_mouse(1, 0),
+            KeyAction::Finish(_)
+        ));
+    }
+
+    #[test]
+    fn radio_mouse_selection_commits_without_submitting_dialog() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "enter_submits": false,
+                "children": [
+                    {"type":"radio","id":"mode","options":["a","b","c"],"activation":"enter"}
+                ],
+                "buttons": [{"label":"Apply","action":"submit"}]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 10, 1),
+            target: MouseTarget::ChoiceOption {
+                id: "mode".to_owned(),
+                index: 2,
+            },
+        });
+        assert!(matches!(
+            app.handle_mouse(1, 0),
+            KeyAction::Continue
+        ));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("c".to_owned()))
+        );
+    }
+
+    #[test]
+    fn search_shortcut_focuses_the_search_for_the_current_box() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "search_shortcut": "/",
+                "initial_focus": "second-choice",
+                "children": [
+                    {"type":"box","id":"first","search":"fuzzy","children":[
+                        {"type":"radio","id":"first-choice","options":["a","b"]}
+                    ]},
+                    {"type":"box","id":"second","search":"fuzzy","children":[
+                        {"type":"radio","id":"second-choice","options":["a","b"]}
+                    ]}
+                ],
+                "buttons": []
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Char('/')));
+        assert_eq!(app.focused_control(), Some("__ratl_search_second"));
+        app.handle_key(key(KeyCode::Char('/')));
+        assert_eq!(
+            app.state("__ratl_search_second").map(ControlState::to_json),
+            Some(Value::String("/".to_owned()))
+        );
+    }
+
+    #[test]
+    fn option_navigation_moves_through_choices_then_hands_off_focus() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1,"activation":"change"},
+                    {"type":"checkbox","id":"loud","label":"Loud"}
+                ],
+                "buttons": []
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.focused_control(), Some("mode"));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("c".to_owned()))
+        );
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.focused_control(), Some("loud"));
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.focused_control(), Some("mode"));
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("b".to_owned()))
+        );
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("a".to_owned()))
+        );
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.focused_control(), Some("loud"));
+    }
+
+    #[test]
+    fn option_navigation_can_wrap_without_leaving_control() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"select","id":"mode","options":["a","b","c"],"selected":2,"navigation":"options"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.focused_control(), Some("mode"));
         assert_eq!(
             app.state("mode").map(ControlState::to_json),
             Some(Value::String("a".to_owned()))
@@ -1195,36 +1542,63 @@ mod tests {
     }
 
     #[test]
-    fn up_and_down_move_focus_instead_of_changing_a_choice() {
+    fn option_navigation_can_skip_options_and_move_focus() {
         let dialog: Dialog = serde_json::from_str(
             r#"{
                 "children": [
-                    {"type":"radio","id":"mode","options":["a","b","c"],"selected":1,"activation":"change"},
-                    {"type":"checkbox","id":"loud","label":"Loud"}
+                    {"type":"radio","id":"mode","options":["a","b","c"],"navigation":"focus"},
+                    {"type":"checkbox","id":"enabled","label":"Enabled"}
                 ]
             }"#,
         )
         .unwrap();
         let mut app = App::new(dialog).unwrap();
         app.handle_key(key(KeyCode::Down));
-        assert_eq!(app.focused_control(), Some("loud"));
+        assert_eq!(app.focused_control(), Some("enabled"));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn option_navigation_preserves_deferred_radio_preview() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"radio","id":"mode","options":["a","b","c"]}
+                ],
+                "buttons": []
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("a".to_owned()))
+        );
+        assert_eq!(app.radio_focus.get("mode"), Some(&1));
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Enter)),
+            KeyAction::Continue
+        ));
         assert_eq!(
             app.state("mode").map(ControlState::to_json),
             Some(Value::String("b".to_owned()))
         );
-        app.handle_key(key(KeyCode::Up));
-        assert_eq!(app.focused_control(), Some("mode"));
     }
 
     #[test]
-    fn enter_twice_sets_a_slider_value() {
-        let dialog: Dialog = serde_json::from_str(
-            r#"{
+    fn enter_twice_sets_a_slider_value_above_one_hundred() {
+        let dialog: Dialog = serde_json::from_str(&format!(
+            r#"{{
                 "children": [
-                    {"type":"slider","id":"level","min":0,"max":2000,"value":100}
+                    {{"type":"slider","id":"level","min":0,"max":{},"value":100}}
                 ]
-            }"#,
-        )
+            }}"#,
+            i64::MAX
+        ))
         .unwrap();
         let mut app = App::new(dialog).unwrap();
         app.handle_key(key(KeyCode::Enter));
@@ -1234,6 +1608,34 @@ mod tests {
         }
         app.handle_key(key(KeyCode::Enter));
         assert!(app.slider_edit.is_none());
+        assert_eq!(
+            app.state("level").map(ControlState::to_json),
+            Some(Value::from(937))
+        );
+    }
+
+    #[test]
+    fn double_click_opens_slider_numeric_entry() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"slider","id":"level","min":0,"max":2000,"value":100}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 20, 1),
+            target: MouseTarget::Control("level".to_owned()),
+        });
+        app.handle_mouse(10, 0);
+        app.handle_mouse(10, 0);
+        assert!(app.slider_edit.is_some());
+        for character in "937".chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+        app.handle_key(key(KeyCode::Enter));
         assert_eq!(
             app.state("level").map(ControlState::to_json),
             Some(Value::from(937))

@@ -21,6 +21,7 @@
       "$ref": "#/$defs/symbols"
     },
     "initial_focus": { "type": "string", "description": "ID of the control or button focused when the dialog opens." },
+    "search_shortcut": { "type": "string", "minLength": 1, "maxLength": 1, "description": "Character shortcut to focus the active searchable box." },
     "width": {
       "$ref": "#/$defs/dimension"
     },
@@ -44,6 +45,11 @@
       "type": "boolean",
       "default": false,
       "description": "Fill the terminal and draw no outer dialog frame."
+    },
+    "enter_submits": {
+      "type": "boolean",
+      "default": true,
+      "description": "Allow Enter to submit the dialog or activate its focused button."
     },
     "children": {
       "type": "array",
@@ -179,7 +185,7 @@
     },
     "border": {
       "type": "string",
-      "enum": ["none", "plain", "rounded", "double", "thick"]
+      "enum": ["none", "plain", "rounded", "double", "thick", "left"]
     },
     "choice_option": {
       "anyOf": [
@@ -349,6 +355,12 @@
           "items": { "$ref": "#/$defs/choice_option" }
         },
         "selected": { "type": "integer", "minimum": 0, "default": 0 },
+        "navigation": {
+          "type": "string",
+          "enum": ["focus", "options", "options_then_focus"],
+          "default": "options_then_focus",
+          "description": "Control Up/Down behavior: move focus, wrap through options, or move through options and hand focus off at either end."
+        },
         "activation": {
           "type": "string",
           "enum": ["enter", "change", "immediate"],
@@ -389,6 +401,12 @@
           "items": { "$ref": "#/$defs/choice_option" }
         },
         "selected": { "type": "integer", "minimum": 0, "default": 0 },
+        "navigation": {
+          "type": "string",
+          "enum": ["focus", "options", "options_then_focus"],
+          "default": "options_then_focus",
+          "description": "Control Up/Down behavior: move focus, wrap through options, or move through options and hand focus off at either end."
+        },
         "style": { "$ref": "#/$defs/style" }
       }
     },

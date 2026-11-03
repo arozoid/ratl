@@ -371,13 +371,14 @@ pub enum BorderStyle {
     Plain,
     Double,
     Thick,
+    Left,
     None,
 }
 
 impl BorderStyle {
     pub fn as_ratatui(self) -> ratatui::widgets::BorderType {
         match self {
-            Self::Plain | Self::None => ratatui::widgets::BorderType::Plain,
+            Self::Plain | Self::Left | Self::None => ratatui::widgets::BorderType::Plain,
             Self::Rounded => ratatui::widgets::BorderType::Rounded,
             Self::Double => ratatui::widgets::BorderType::Double,
             Self::Thick => ratatui::widgets::BorderType::Thick,
@@ -419,6 +420,15 @@ pub enum RadioActivation {
     Enter,
     Change,
     Immediate,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionNavigation {
+    Focus,
+    Options,
+    #[default]
+    OptionsThenFocus,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -638,6 +648,8 @@ pub enum Element {
         #[serde(default)]
         selected: usize,
         #[serde(default)]
+        navigation: OptionNavigation,
+        #[serde(default)]
         activation: RadioActivation,
         #[serde(default)]
         exit_on_enter: bool,
@@ -668,6 +680,8 @@ pub enum Element {
         options: Vec<ChoiceOptionDef>,
         #[serde(default)]
         selected: usize,
+        #[serde(default)]
+        navigation: OptionNavigation,
         #[serde(default)]
         style: StyleSpec,
     },
@@ -755,6 +769,9 @@ pub struct Dialog {
     pub symbols: Symbols,
     #[serde(default)]
     pub initial_focus: Option<String>,
+    /// Character shortcut that focuses the active searchable box.
+    #[serde(default)]
+    pub search_shortcut: Option<String>,
     #[serde(default)]
     pub width: Dimension,
     #[serde(default = "default_min_width")]
@@ -766,6 +783,9 @@ pub struct Dialog {
     /// Fill the entire terminal instead of drawing a centered bordered card.
     #[serde(default)]
     pub fullscreen: bool,
+    /// Allow Enter to submit the dialog or activate its focused button.
+    #[serde(default = "default_enter_submits")]
+    pub enter_submits: bool,
     #[serde(default)]
     pub children: Vec<Element>,
     #[serde(default = "default_buttons")]
@@ -781,6 +801,9 @@ fn default_min_width() -> u16 {
 fn default_max_width() -> u16 {
     100
 }
+fn default_enter_submits() -> bool {
+    true
+}
 
 impl Dialog {
     pub fn validate(&self) -> Result<(), String> {
@@ -792,6 +815,13 @@ impl Dialog {
         }
         if self.padding > 20 {
             return Err("padding must not be greater than 20".to_owned());
+        }
+        if self
+            .search_shortcut
+            .as_ref()
+            .is_some_and(|shortcut| shortcut.chars().count() != 1)
+        {
+            return Err("search_shortcut must be exactly one character".to_owned());
         }
         if self.children.is_empty() {
             return Err("dialog children must not be empty".to_owned());
@@ -1005,6 +1035,20 @@ mod tests {
                 .validate()
                 .unwrap_err()
                 .contains("min greater than max")
+        );
+    }
+
+    #[test]
+    fn search_shortcut_must_be_one_character() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{"search_shortcut":"search","children":[{"type":"label","text":"test"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            dialog
+                .validate()
+                .unwrap_err()
+                .contains("search_shortcut must be exactly one character")
         );
     }
 

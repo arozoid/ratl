@@ -90,17 +90,25 @@ ratl --schema > schema.json
 | Key | Action |
 | --- | --- |
 | `Tab` / `Shift+Tab` | Move focus |
-| `Up` / `Down` | Move focus through the whole dialog (never changes a value) |
-| `Left` / `Right` | Change choice/slider, or move the text cursor |
-| `Space` | Toggle a checkbox, cycle a choice, or press a button |
+| `Up` / `Down` | Move through radio/select options, then to an adjacent control; other controls move focus |
+| `Left` / `Right` | Adjust a slider, move a text cursor, or move focus |
+| `Space` | Toggle a checkbox, preview/cycle a choice, or press a button |
 | `Home` / `End` | Jump to start/end of a field, choice list, or range |
 | `Enter` | Activate the focused control/button, or submit the dialog |
+| Configured search shortcut | Focus the active searchable box |
 | `Esc` / `Ctrl+C` | Cancel |
 
 Pressing `Enter` on a slider (or double-clicking it) opens an inline numeric
 editor. Type a value and press `Enter` again to apply it; `Esc` closes the
 editor without changing anything. Typed values are clamped to the slider's
-`min`/`max`.
+`min`/`max`, including ranges above 100.
+
+Set `"enter_submits": false` to prevent Enter from submitting the dialog or
+activating a focused button. Radio options can still be committed with Enter,
+and buttons remain clickable with the mouse.
+Set `"search_shortcut": "/"` to make `/` focus the fuzzy/contains search field
+for the currently focused box (or the first searchable box when focus is
+outside one). The shortcut is ignored while editing a text field.
 
 Long content scrolls automatically to keep the focused control visible. Use Page Up/Page Down or the mouse wheel to scroll manually; changing focus resumes automatic scrolling.
 
@@ -197,12 +205,13 @@ and does not need sixel or Kitty support.
     { "label": "Safe", "value": "safe" }
   ],
   "selected": 0,
-  "activation": "enter"
+  "activation": "enter",
+  "navigation": "options_then_focus"
 }
 ```
 
 Radio controls start without an active marker, even when they receive keyboard
-focus. Arrow keys move a neutral cursor marker; Enter commits the keyboard
+focus. `Up`/`Down` move a neutral cursor marker; Enter commits the keyboard
 preview. Mouse clicks commit the clicked option immediately. A committed marker
 stays active while the cursor moves. Set `"start_unselected": false` to show the
 configured `selected` value as active on startup. Set `"exit_on_enter": true`
@@ -211,8 +220,12 @@ to submit the dialog after Enter or a mouse click commits an option. Set
 
 `select` uses the same option format. It shows a scrolling window of up to
 eight options, marks the current choice, and adds a `[current/total]` count to
-the label when the list is longer. `Left`/`Right` changes the choice. `text`
-supports `placeholder`, `password`, and `max_length`. `slider` supports `min`,
+the label when the list is longer. Radio and select controls accept a
+`navigation` setting for `Up`/`Down`: `options_then_focus` (default) walks
+through their options and hands focus to the previous/next control at either
+end; `options` wraps through the options without leaving the control; `focus`
+skips the options and moves focus through controls. `text` supports
+`placeholder`, `password`, and `max_length`. `slider` supports `min`,
 `max`, `step`, and `value`; values are `i64`, so large ranges such as a raw
 backlight level are supported. Every interactive control needs a unique `id`; that
 id becomes the key in the result object.
