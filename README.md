@@ -1,8 +1,8 @@
 # ratl
 
-`ratl` is a small terminal dialog tool, somewhat like `zenity`, `yad` or `gtkdialog`, except dialogs are written in JSON and rendered using [ratatui](https://ratatui.rs/).
+`ratl` is a small terminal dialog tool, somewhat like `zenity`, `yad` or `gtkdialog`, except dialogs are written in YAML and rendered using [ratatui](https://ratatui.rs/).
 
-it's mainly meant for shell scripts, installer frontends and little settings tools that need more than a plain prompt, without having to pull in a graphical toolkit. all you have to do is to describe the layout in JSON, pass it to `ratl`, and then `ratl` just passes the values and states of each element.
+it's mainly meant for shell scripts, installer frontends and little settings tools that need more than a plain prompt, without having to pull in a graphical toolkit. all you have to do is to describe the layout in YAML, pass it to `ratl`, and then `ratl` just passes the values and states of each element.
 
 ## build
 
@@ -13,26 +13,26 @@ install -Dm755 target/release/ratl ~/.local/bin/ratl
 
 ## run
 
-running `ratl` without arguments looks for `./ratl.json`:
+running `ratl` without arguments looks for `./ratl.yaml`:
 
 ```sh
 ratl
 ```
 
-you can also pass a file, inline JSON, or pipe a document into it:
+you can also pass a file, inline YAML, or pipe a document into it:
 
 ```sh
-ratl examples/form.json
-ratl --json '{"title":"Hi","children":[{"type":"label","text":"Hello"}]}'
-cat dialog.json | ratl
+ratl examples/form.yaml
+ratl --yaml $'title: Hi\nchildren:\n  - type: label\n    text: Hello'
+cat dialog.yaml | ratl
 ```
 
-`ratl.json` in the repository is the full demo, while `examples/form.json` is a smaller example that's easier to copy and modify.
+`ratl.yaml` in the repository is the full demo, while `examples/form.yaml` is a smaller example that's easier to copy and modify.
 
-one thing worth noting is that `stdin` doesn't need to be a terminal. the dialog JSON can come from a pipe, while key events and raw mode use the controlling terminal (`/dev/tty`), which crossterm opens itself. this also means you can capture the result from a shell script:
+one thing worth noting is that `stdin` doesn't need to be a terminal. the dialog YAML can come from a pipe, while key events and raw mode use the controlling terminal (`/dev/tty`), which crossterm opens itself. this also means you can capture the result from a shell script:
 
 ```sh
-result=$(ratl examples/form.json)
+result=$(ratl examples/form.yaml)
 ```
 
 the dialog still gets drawn on the terminal, and the JSON result goes to stdout. if there's no controlling terminal, `ratl` exits with status `2`; use `--validate` if you only need to check a document.
@@ -42,14 +42,14 @@ the dialog still gets drawn on the terminal, and the JSON result goes to stdout.
 you can check a dialog without actually opening it:
 
 ```sh
-ratl --validate ratl.json
-# {"buttons":3,"controls":8,"schema":"./schema.json","title":"ratl demo","valid":true}
+ratl --validate ratl.yaml
+# {"buttons":3,"controls":9,"schema":"./schema.yaml","title":"ratl demo","valid":true}
 ```
 
-the schema can also be printed directly:
+the YAML field reference can also be printed directly:
 
 ```sh
-ratl --schema > schema.json
+ratl --schema > schema.yaml
 ```
 
 ## keyboard
@@ -87,50 +87,54 @@ when a dialog is submitted, the selected values are printed as JSON and `ratl` e
 {"action":"submit","button":"ok","values":{"name":"Ada Lovelace","email":"ada@example.com","handle":"@ada","notifications":true,"autosave":false,"theme":"Catppuccin","volume":60,"mode":"normal","remember":false}}
 ```
 
-cancelling exits with status `1` and still prints the current values, but with `"action":"cancel"`. invalid JSON, duplicate control IDs or a missing controlling terminal exit with status `2` and print an error to stderr.
+cancelling exits with status `1` and still prints the current values, but with `"action":"cancel"`. invalid YAML, duplicate control IDs or a missing controlling terminal exit with status `2` and print an error to stderr.
 
 ## layout
 
 a dialog is just a tree of elements, with containers holding other elements and controls providing the values returned when it's closed.
 
-- **containers:** `column`, `row`, `grid` and `box`. a `box` is a bordered container with a title, padding, gap and either a `column` or `row` direction. boxes inside rows can set `width` in cells or as a percentage, so they can keep a fixed size while their siblings use the remaining space.
-- **text:** `label`, `separator`, `spacer`.
+- **containers:** `column`, `row`, `grid` and `box`.
+  - `row`/`column`: `gap`, `justify` (`start|center|end|space_between|space_around`), `align` (`stretch|start|center|end`).
+  - `box`: bordered container with optional `title`, `padding`, `gap`, `direction` (`column|row`), and `border` (`rounded|plain|double|thick|left|none`). In a `row`, a box can set `width` (cells or `%`) so sidebars/panels stay fixed while siblings flex.
+  - `grid`: `columns`, `column_gap`, `row_gap`, optional `row_height`.
+- **text:** `label`, `separator`, `spacer` (`height`, optional `width`, `flex` to fill remaining row/column space).
 - **images:** `image` (PNG, JPEG, WebP, GIF, BMP and TIFF).
 - **controls:** `checkbox`, `radio`, `text`, `select`, `slider`.
-- **buttons:** a footer array with `submit`, `cancel` and `reset` actions.
+- **buttons:** a footer array with `submit`, `cancel` and `reset` actions. Use `buttons_align: left|center|right` on the dialog to position them.
 
-rows and grids split their available width evenly, while columns allocate the natural height of their children. longer forms can scroll with Page Up/Page Down or the mouse wheel, and focus navigation keeps the current control visible.
+rows split width between children (fixed-width items keep their size; others share the rest). columns allocate natural height; a `spacer` with `flex: 1` can push content apart. longer forms scroll with Page Up/Page Down or the mouse wheel, and focus navigation keeps the current control visible.
 
 ### minimal example
 
-```json
-{
-  "title": "Hello",
-  "children": [
-    { "type": "label", "text": "What should I call you?" },
-    { "type": "text", "id": "name", "label": "Name", "value": "Ada" },
-    { "type": "checkbox", "id": "loud", "label": "Be enthusiastic" }
-  ]
-}
+```yaml
+title: Hello
+children:
+- type: label
+  text: What should I call you?
+- type: text
+  id: name
+  label: Name
+  value: Ada
+- type: checkbox
+  id: loud
+  label: Be enthusiastic
 ```
 
 ### images
 
 the `image` element loads a local file and draws it using true-colour half blocks. this works in terminals with 24-bit colour support (including `foot`), without needing Sixel or Kitty graphics support.
 
-paths are relative to the directory containing the dialog JSON, and `~/` or `$HOME/` are expanded.
+paths are relative to the directory containing the dialog YAML, and `~/` or `$HOME/` are expanded.
 
-```json
-{
-  "type": "image",
-  "path": "wallpapers/forest.png",
-  "height": 12,
-  "width": "80%",
-  "fit": "contain",
-  "align": "center",
-  "valign": "center",
-  "alt": "Wallpaper preview"
-}
+```yaml
+type: image
+path: wallpapers/forest.png
+height: 12
+width: 80%
+fit: contain
+align: center
+valign: center
+alt: Wallpaper preview
 ```
 
 - `height` is in terminal rows (default `12`).
@@ -146,19 +150,18 @@ images are loaded when the dialog opens, rather than on every redraw. it's just 
 
 radio and select controls use the same option format:
 
-```json
-{
-  "type": "radio",
-  "id": "mode",
-  "label": "Startup mode",
-  "options": [
-    { "label": "Normal", "value": "normal" },
-    { "label": "Safe", "value": "safe" }
-  ],
-  "selected": 0,
-  "activation": "enter",
-  "navigation": "options_then_focus"
-}
+```yaml
+type: radio
+id: mode
+label: Startup mode
+options:
+- label: Normal
+  value: normal
+- label: Safe
+  value: safe
+selected: 0
+activation: enter
+navigation: options_then_focus
 ```
 
 radio controls start without an active marker, even if they already have keyboard focus. `Up` and `Down` move a preview marker through the options, and Enter commits the highlighted choice. clicking an option commits it immediately. once a choice is committed, its marker stays active while you move the cursor around.
@@ -181,53 +184,64 @@ every interactive control needs a unique `id`, which becomes its key in the retu
 
 the dialog-level `symbols` object lets you change the markers used by controls and buttons. anything you leave out keeps its default.
 
-```json
-{
-  "symbols": {
-    "checkbox_checked": "●",
-    "checkbox_unchecked": "○",
-    "radio_selected": "●",
-    "radio_unselected": "○",
-    "select_selected": "›",
-    "select_unselected": " ",
-    "slider_left": "",
-    "slider_right": "",
-    "slider_filled": "━",
-    "slider_empty": "─",
-    "button_left": "",
-    "button_right": ""
-  },
-  "children": [{"type":"label", "text":"Theme preview"}]
-}
+```yaml
+symbols:
+  checkbox_checked: ●
+  checkbox_unchecked: ○
+  radio_selected: ●
+  radio_unselected: ○
+  select_selected: ›
+  select_unselected: ' '
+  slider_left: ''
+  slider_right: ''
+  slider_filled: ━
+  slider_empty: ─
+  button_left: ''
+  button_right: ''
+children:
+- type: label
+  text: Theme preview
 ```
 
 ### theming
 
 colours can be names (`"cyan"`, `"dark_gray"`, `"reset"`), hex strings (`"#89b4fa"`), ANSI indexes (`12`) or RGB arrays (`[137, 180, 250]`).
 
-the default theme uses a forest-green palette. you can replace it with a `theme` object in the dialog JSON:
+pick a built-in preset for a good-looking menu with one line:
 
-```json
-{
-  "theme": {
-    "foreground": "#cdd6f4",
-    "background": "#1e1e2e",
-    "label": "#cdd6f4",
-    "muted": "#6c7086",
-    "border": "#89b4fa",
-    "title": "#89b4fa",
-    "accent": "#a6e3a1",
-    "focus_foreground": "#1e1e2e",
-    "focus_background": "#89b4fa",
-    "input_foreground": "#cdd6f4",
-    "input_background": "#313244",
-    "danger": "#f38ba8",
-    "error": "#f38ba8"
-  }
-}
+```yaml
+theme: dark   # forest (default), dark, catppuccin, nord, light, mono
 ```
 
-individual elements can also have a `style` object with `fg`, `bg`, `bold`, `italic`, `underlined` and `dim`. `schema.json` has the full list of fields and their defaults.
+or start from a preset and override specific colors:
+
+```yaml
+theme:
+  preset: nord
+  accent: '#a6e3a1'
+  border: '#88c0d0'
+```
+
+full custom theme (all fields optional; missing ones fall back to defaults):
+
+```yaml
+theme:
+  foreground: '#cdd6f4'
+  background: '#1e1e2e'
+  label: '#cdd6f4'
+  muted: '#6c7086'
+  border: '#89b4fa'
+  title: '#89b4fa'
+  accent: '#a6e3a1'
+  focus_foreground: '#1e1e2e'
+  focus_background: '#89b4fa'
+  input_foreground: '#cdd6f4'
+  input_background: '#313244'
+  danger: '#f38ba8'
+  error: '#f38ba8'
+```
+
+individual elements can also have a `style` object with `fg`, `bg`, `bold`, `italic`, `underlined` and `dim`. `schema.yaml` has the full list of fields and their defaults.
 
 ### searchable boxes
 

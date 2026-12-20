@@ -14,8 +14,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, ControlState, LoadedImage, MouseRegion, MouseTarget};
 use crate::model::{
-    Align, BorderStyle, ButtonKind, Direction, Element, ImageFit, SearchMode, StyleSpec,
-    VerticalAlign,
+    Align, BorderStyle, ButtonKind, CrossAlign, Direction, Element, ImageFit, Justify, SearchMode,
+    StyleSpec, VerticalAlign,
 };
 
 /// A select shows a scrolling window instead of the whole list. Eight options
@@ -41,7 +41,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .saturating_sub(frame_width)
         .saturating_sub(padding.saturating_mul(2))
         .max(1);
-    let natural_height = children_height(&app.dialog.children, content_width, Direction::Column, 0);
+    let natural_height = children_height(&app.dialog.children, content_width, Direction::Column, app.dialog.gap);
     let footer_height = if app.dialog.buttons.is_empty() { 0 } else { 2 };
     let desired_height = natural_height
         .saturating_add(frame_height)
@@ -122,7 +122,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         &app.dialog.children,
         Rect::new(0, 0, content_width, buffer_height),
         Direction::Column,
-        0,
+        app.dialog.gap,
         &mut content_buffer,
     );
 
@@ -332,23 +332,27 @@ fn filter_search_element(
                 children: filtered,
             })
         }
-        Element::Row { gap, children } => {
+        Element::Row { gap, justify, align, children } => {
             let filtered = filter_search_children(children, query, mode, visible);
             if filtered.is_empty() {
                 return None;
             }
             Some(Element::Row {
                 gap: *gap,
+                justify: *justify,
+                align: *align,
                 children: filtered,
             })
         }
-        Element::Column { gap, children } => {
+        Element::Column { gap, justify, align, children } => {
             let filtered = filter_search_children(children, query, mode, visible);
             if filtered.is_empty() {
                 return None;
             }
             Some(Element::Column {
                 gap: *gap,
+                justify: *justify,
+                align: *align,
                 children: filtered,
             })
         }
@@ -356,6 +360,7 @@ fn filter_search_element(
             columns,
             column_gap,
             row_gap,
+            row_height,
             children,
         } => {
             let filtered = filter_search_children(children, query, mode, visible);
@@ -366,6 +371,7 @@ fn filter_search_element(
                 columns: *columns,
                 column_gap: *column_gap,
                 row_gap: *row_gap,
+                row_height: *row_height,
                 children: filtered,
             })
         }
@@ -687,16 +693,17 @@ fn render_element(
                 render_children(context, &filtered, child_area, *direction, *gap, buffer);
             }
         }
-        Element::Row { gap, children } => {
-            render_children(context, children, area, Direction::Row, *gap, buffer);
+        Element::Row { gap, justify, align, children } => {
+            render_row(context, children, area, *gap, *justify, *align, buffer);
         }
-        Element::Column { gap, children } => {
-            render_children(context, children, area, Direction::Column, *gap, buffer);
+        Element::Column { gap, justify, align, children } => {
+            render_column(context, children, area, *gap, *justify, *align, buffer);
         }
         Element::Grid {
             columns,
             column_gap,
             row_gap,
+            row_height,
             children,
         } => {
             render_grid(
@@ -706,6 +713,7 @@ fn render_element(
                 *columns,
                 *column_gap,
                 *row_gap,
+                *row_height,
                 buffer,
             );
         }
@@ -1400,6 +1408,140 @@ fn draw_image_error(
     paragraph.render(area, buffer);
 }
 
+fn render_row(
+    context: &mut RenderContext<'_>,
+    children: &[Element],
+    area: Rect,
+    gap: u16,
+    justify: Justify,
+    align: CrossAlign,
+    buffer: &mut Buffer,
+) {
+    if children.is_empty() || area.width == 0 || area.height == 0 {
+        return;
+    }
+    let widths = split_child_widths(children, area.width, gap);
+    let total: u16 = widths.iter().copied().sum::<u16>()
+        + gap.saturating_mul(widths.len().saturating_sub(1) as u16);
+    let extra = area.width.saturating_sub(total);
+    let (mut x, gap_extra) = justify_offsets(extra, widths.len(), justify);
+    x = area.x.saturating_add(x);
+    let gap = gap.saturating_add(gap_extra);
+    for (child, width) in children.iter().zip(widths) {
+        if width == 0 {
+            continue;
+        }
+        let child_h = element_height(child, width).min(area.height);
+        let (y, h) = cross_place(area.y, area.height, child_h, align);
+        render_element(context, child, Rect::new(x, y, width, h), buffer);
+        x = x.saturating_add(width).saturating_add(gap);
+    }
+}
+
+fn render_column(
+    context: &mut RenderContext<'_>,
+    children: &[Element],
+    area: Rect,
+    gap: u16,
+    justify: Justify,
+    align: CrossAlign,
+    buffer: &mut Buffer,
+) {
+    if children.is_empty() || area.width == 0 || area.height == 0 {
+        return;
+    }
+    let heights: Vec<u16> = children
+        .iter()
+        .map(|child| element_height(child, area.width))
+        .collect();
+    let flex_total: u16 = children
+        .iter()
+        .map(|child| match child {
+            Element::Spacer { flex, .. } => *flex,
+            _ => 0,
+        })
+        .sum();
+    let base_total: u16 = heights.iter().copied().sum::<u16>()
+        + gap.saturating_mul(children.len().saturating_sub(1) as u16);
+    let extra = area.height.saturating_sub(base_total);
+    let (mut y, gap_extra) = if flex_total > 0 {
+        (0, 0)
+    } else {
+        justify_offsets(extra, children.len(), justify)
+    };
+    y = area.y.saturating_add(y);
+    let gap = gap.saturating_add(gap_extra);
+
+    let mut flex_used: u16 = 0;
+    let mut flex_seen: u16 = 0;
+    for (i, (child, mut height)) in children.iter().zip(heights.iter().copied()).enumerate() {
+        if let Element::Spacer { flex, .. } = child {
+            if *flex > 0 && flex_total > 0 {
+                flex_seen = flex_seen.saturating_add(*flex);
+                let share = if flex_seen == flex_total {
+                    extra.saturating_sub(flex_used)
+                } else {
+                    ((u32::from(extra) * u32::from(*flex)) / u32::from(flex_total)) as u16
+                };
+                flex_used = flex_used.saturating_add(share);
+                height = height.saturating_add(share);
+            }
+        }
+        if height == 0 {
+            continue;
+        }
+        let remaining = area.bottom().saturating_sub(y);
+        if remaining == 0 {
+            break;
+        }
+        let height = height.min(remaining);
+        let (x, w) = cross_place_h(area.x, area.width, child, align);
+        render_element(context, child, Rect::new(x, y, w, height), buffer);
+        y = y.saturating_add(height).saturating_add(gap);
+        let _ = i;
+    }
+}
+
+fn justify_offsets(extra: u16, count: usize, justify: Justify) -> (u16, u16) {
+    if count == 0 {
+        return (0, 0);
+    }
+    match justify {
+        Justify::Start => (0, 0),
+        Justify::Center => (extra / 2, 0),
+        Justify::End => (extra, 0),
+        Justify::SpaceBetween => {
+            if count <= 1 {
+                (0, 0)
+            } else {
+                (0, extra / (count as u16 - 1))
+            }
+        }
+        Justify::SpaceAround => {
+            let slot = extra / count as u16;
+            (slot / 2, slot)
+        }
+    }
+}
+
+fn cross_place(origin: u16, available: u16, size: u16, align: CrossAlign) -> (u16, u16) {
+    let size = size.min(available);
+    match align {
+        CrossAlign::Stretch | CrossAlign::Start => (origin, if matches!(align, CrossAlign::Stretch) { available } else { size }),
+        CrossAlign::Center => (origin + (available.saturating_sub(size)) / 2, size),
+        CrossAlign::End => (origin + available.saturating_sub(size), size),
+    }
+}
+
+fn cross_place_h(origin: u16, available: u16, _child: &Element, align: CrossAlign) -> (u16, u16) {
+    let size = available;
+    match align {
+        CrossAlign::Stretch | CrossAlign::Start => (origin, size),
+        CrossAlign::Center => (origin, size),
+        CrossAlign::End => (origin, size),
+    }
+}
+
 fn render_grid(
     context: &mut RenderContext<'_>,
     children: &[Element],
@@ -1407,18 +1549,20 @@ fn render_grid(
     columns: u16,
     column_gap: u16,
     row_gap: u16,
+    row_height: Option<u16>,
     buffer: &mut Buffer,
 ) {
     let columns = columns.max(1);
     let widths = split_widths(area.width, usize::from(columns), column_gap);
     let mut y = area.y;
     for row in children.chunks(usize::from(columns)) {
-        let row_height = row
+        let natural = row
             .iter()
             .zip(&widths)
             .map(|(child, width)| element_height(child, *width))
             .max()
             .unwrap_or(0);
+        let row_height = row_height.unwrap_or(natural);
         if row_height == 0 {
             continue;
         }
@@ -1467,7 +1611,11 @@ fn draw_buttons(
         .copied()
         .sum::<u16>()
         .saturating_add(gap.saturating_mul(widths.len().saturating_sub(1) as u16));
-    let mut x = area.right().saturating_sub(total).max(area.x);
+    let mut x = match app.dialog.buttons_align {
+        Align::Left => area.x,
+        Align::Center => area.x.saturating_add(area.width.saturating_sub(total) / 2),
+        Align::Right => area.right().saturating_sub(total).max(area.x),
+    };
     for (index, (label, width)) in labels.into_iter().zip(widths).enumerate() {
         if width == 0 || x >= area.right() {
             break;
@@ -1525,7 +1673,14 @@ fn element_height(element: &Element, width: u16) -> u16 {
     match element {
         Element::Label { text, .. } => wrapped_height(text, width),
         Element::Separator { .. } => 1,
-        Element::Spacer { height } => *height,
+        Element::Spacer { height, flex, width } => {
+            // flex spacers take up no natural height; they expand in column layout.
+            if *flex > 0 && width.is_none() {
+                0
+            } else {
+                *height
+            }
+        }
         Element::Image { height, .. } => *height,
         Element::Box {
             direction,
@@ -1560,14 +1715,15 @@ fn element_height(element: &Element, width: u16) -> u16 {
                 .saturating_add(border_height)
                 .saturating_add(padding.saturating_mul(2))
         }
-        Element::Row { gap, children } => children_height(children, width, Direction::Row, *gap),
-        Element::Column { gap, children } => {
+        Element::Row { gap, children, .. } => children_height(children, width, Direction::Row, *gap),
+        Element::Column { gap, children, .. } => {
             children_height(children, width, Direction::Column, *gap)
         }
         Element::Grid {
             columns,
             column_gap,
             row_gap,
+            row_height,
             children,
         } => {
             let columns = (*columns).max(1) as usize;
@@ -1575,19 +1731,20 @@ fn element_height(element: &Element, width: u16) -> u16 {
             let mut total = 0_u16;
             let mut rows = 0_u16;
             for row in children.chunks(columns) {
-                let row_height = row
+                let natural = row
                     .iter()
                     .zip(&widths)
                     .map(|(child, child_width)| element_height(child, *child_width))
                     .max()
                     .unwrap_or(0);
-                if row_height == 0 {
+                let row_h = row_height.unwrap_or(natural);
+                if row_h == 0 {
                     continue;
                 }
                 if rows > 0 {
                     total = total.saturating_add(*row_gap);
                 }
-                total = total.saturating_add(row_height);
+                total = total.saturating_add(row_h);
                 rows = rows.saturating_add(1);
             }
             total
@@ -1625,24 +1782,68 @@ fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
             Element::Box {
                 width: Some(width), ..
             } => Some(width.resolve(total).min(available)),
+            Element::Spacer {
+                width: Some(width), ..
+            } => Some(width.resolve(total).min(available)),
+            Element::Spacer { flex, width: None, .. } if *flex > 0 => None,
             _ => None,
         })
         .collect();
-    let used: u16 = widths.iter().flatten().fold(0, |total, width| total.saturating_add(*width));
-    let flexible = widths.iter().filter(|width| width.is_none()).count();
-    if flexible > 0 {
-        let remaining = available.saturating_sub(used);
-        let base = remaining / flexible as u16;
-        let remainder = remaining % flexible as u16;
-        let mut index = 0_u16;
-        for width in &mut widths {
-            if width.is_none() {
-                *width = Some(base.saturating_add(u16::from(index < remainder)));
-                index = index.saturating_add(1);
+
+    // Fixed items with no explicit width get their natural/min content width? keep old behavior by
+    // treating non-flex unknowns as flexible only when there are no fixed specs at all is not right.
+    // Better: treat elements without explicit width as flexible participants (existing behavior),
+    // except fixed-width spacers/boxes handled above.
+    let fixed_sum: u16 = widths.iter().flatten().copied().sum();
+    let mut flex_units: u16 = 0;
+    for (child, w) in children.iter().zip(widths.iter()) {
+        if w.is_none() {
+            match child {
+                Element::Spacer { flex, .. } if *flex > 0 => flex_units = flex_units.saturating_add(*flex),
+                _ => {
+                    flex_units = flex_units.saturating_add(1);
+                }
             }
         }
     }
-    widths.into_iter().flatten().collect()
+    // if there are no explicit fixed widths and no flex spacers, preserve old equal-split behavior
+    let any_explicit = children.iter().any(|c| matches!(c, Element::Box { width: Some(_), .. } | Element::Spacer { width: Some(_), .. }));
+    let any_flex_spacer = children.iter().any(|c| matches!(c, Element::Spacer { flex, .. } if *flex > 0));
+    if !any_explicit && !any_flex_spacer {
+        // original equal split
+        let mut widths: Vec<u16> = Vec::new();
+        let base = available / children.len() as u16;
+        let remainder = available % children.len() as u16;
+        for i in 0..children.len() {
+            widths.push(base.saturating_add(u16::from((i as u16) < remainder)));
+        }
+        return widths;
+    }
+
+    let remaining = available.saturating_sub(fixed_sum);
+    let mut used: u16 = 0;
+    let mut seen: u16 = 0;
+    let total_units = flex_units.max(1);
+    let mut out = Vec::with_capacity(children.len());
+    for (child, w) in children.iter().zip(widths.iter()) {
+        if let Some(w) = w {
+            out.push(*w);
+            continue;
+        }
+        let units = match child {
+            Element::Spacer { flex, .. } if *flex > 0 => *flex,
+            _ => 1,
+        };
+        seen = seen.saturating_add(units);
+        let share = if seen == total_units {
+            remaining.saturating_sub(used)
+        } else {
+            ((u32::from(remaining) * u32::from(units)) / u32::from(total_units)) as u16
+        };
+        used = used.saturating_add(share);
+        out.push(share);
+    }
+    out
 }
 
 fn split_widths(total: u16, count: usize, gap: u16) -> Vec<u16> {
@@ -1697,7 +1898,7 @@ mod tests {
 
     #[test]
     fn demo_renders_without_panicking() {
-        let dialog: Dialog = serde_json::from_str(include_str!("../ratl.json")).unwrap();
+        let dialog: Dialog = serde_yaml::from_str(include_str!("../ratl.yaml")).unwrap();
         let mut app = App::new(dialog).unwrap();
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -1718,7 +1919,7 @@ mod tests {
 
     #[test]
     fn tiny_terminal_does_not_panic() {
-        let dialog: Dialog = serde_json::from_str(include_str!("../ratl.json")).unwrap();
+        let dialog: Dialog = serde_yaml::from_str(include_str!("../ratl.yaml")).unwrap();
         let mut app = App::new(dialog).unwrap();
         let backend = TestBackend::new(20, 8);
         let mut terminal = Terminal::new(backend).unwrap();

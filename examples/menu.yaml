@@ -1,0 +1,82 @@
+# A simple settings-menu style layout using presets + flex layout.
+title: Settings
+theme: dark
+width: 80%
+min_width: 60
+max_width: 96
+padding: 1
+gap: 1
+buttons_align: right
+
+children:
+  - type: row
+    gap: 1
+    children:
+      - type: box
+        title: Menu
+        width: 24
+        padding: 1
+        gap: 0
+        style:
+          bg: '#111827'
+        children:
+          - type: label
+            text: Categories
+            style: { bold: true }
+          - type: separator
+          - type: radio
+            id: category
+            options:
+              - General
+              - Appearance
+              - Network
+              - About
+            selected: 0
+            navigation: options_then_focus
+
+      - type: box
+        title: Appearance
+        padding: 1
+        gap: 1
+        children:
+          - type: label
+            text: Make it look nice with minimal YAML.
+            style: { dim: true }
+          - type: grid
+            columns: 2
+            column_gap: 2
+            row_gap: 1
+            children:
+              - type: select
+                id: theme
+                label: Theme preset
+                options: [forest, dark, catppuccin, nord, light, mono]
+                selected: 1
+              - type: slider
+                id: padding
+                label: Padding
+                min: 0
+                max: 4
+                value: 1
+              - type: checkbox
+                id: animations
+                label: Animations
+                checked: true
+              - type: checkbox
+                id: compact
+                label: Compact mode
+          - type: spacer
+            flex: 1
+          - type: label
+            text: Tip: use row/column justify + spacer.flex for clean layouts.
+            align: center
+            style: { fg: '#94a3b8', italic: true }
+
+buttons:
+  - id: cancel
+    label: Cancel
+    action: cancel
+  - id: save
+    label: Save
+    action: submit
+    kind: primary

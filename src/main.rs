@@ -18,33 +18,33 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use app::{App, KeyAction, Outcome, OutcomeAction};
 use model::{Dialog, control_count};
 
-const DEFAULT_FILE: &str = "ratl.json";
+const DEFAULT_FILE: &str = "ratl.yaml";
 
 #[derive(Debug, Parser)]
 #[command(
     name = "ratl",
     version,
     about = "Declarative terminal dialogs powered by ratatui",
-    long_about = "Read a JSON dialog description, display it in the terminal, and print the result as JSON.\n\nIf FILE is omitted, ratl looks for ./ratl.json, then reads JSON from stdin when stdin is not a terminal."
+    long_about = "Read a YAML dialog description, display it in the terminal, and print the result as JSON.\n\nIf FILE is omitted, ratl looks for ./ratl.yaml, then reads YAML from stdin when stdin is not a terminal."
 )]
 struct Cli {
-    /// JSON dialog file to load ("-" reads stdin)
+    /// YAML dialog file to load ("-" reads stdin)
     file: Option<PathBuf>,
 
-    /// Inline JSON dialog document
-    #[arg(long, value_name = "JSON", conflicts_with = "file")]
-    json: Option<String>,
+    /// Inline YAML dialog document
+    #[arg(long, value_name = "YAML", conflicts_with = "file")]
+    yaml: Option<String>,
 
     /// Validate the document and report a summary without opening the TUI
     #[arg(long)]
     validate: bool,
 
-    /// Print the JSON schema for dialog files
+    /// Print the YAML field reference for dialog files
     #[arg(long)]
     schema: bool,
 }
@@ -63,7 +63,7 @@ fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
 
     if cli.schema {
-        println!("{}", include_str!("../schema.json"));
+        println!("{}", include_str!("../schema.yaml"));
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -91,14 +91,14 @@ fn run() -> Result<ExitCode> {
 }
 
 fn load_dialog(cli: &Cli) -> Result<Dialog> {
-    if let Some(json) = &cli.json {
-        let mut dialog = parse_dialog(json)?;
+    if let Some(yaml) = &cli.yaml {
+        let mut dialog = parse_dialog(yaml)?;
         dialog.base_dir = std::env::current_dir().ok();
         return Ok(dialog);
     }
 
     if let Some(file) = &cli.file {
-        let raw = read_json_file(file)?;
+        let raw = read_dialog_file(file)?;
         let mut dialog = parse_dialog(&raw)?;
         dialog.base_dir = dialog_base_dir(file);
         return Ok(dialog);
@@ -106,7 +106,7 @@ fn load_dialog(cli: &Cli) -> Result<Dialog> {
 
     let default_file = Path::new(DEFAULT_FILE);
     if default_file.is_file() {
-        let raw = read_json_file(default_file)?;
+        let raw = read_dialog_file(default_file)?;
         let mut dialog = parse_dialog(&raw)?;
         dialog.base_dir = dialog_base_dir(default_file);
         return Ok(dialog);
@@ -116,13 +116,13 @@ fn load_dialog(cli: &Cli) -> Result<Dialog> {
         let mut buffer = String::new();
         io::stdin()
             .read_to_string(&mut buffer)
-            .context("failed to read dialog JSON from stdin")?;
+            .context("failed to read dialog YAML from stdin")?;
         let mut dialog = parse_dialog(&buffer)?;
         dialog.base_dir = std::env::current_dir().ok();
         return Ok(dialog);
     }
 
-    bail!("no dialog file given; pass a JSON file, use --json, or create {DEFAULT_FILE}");
+    bail!("no dialog file given; pass a YAML file, use --yaml, or create {DEFAULT_FILE}");
 }
 
 fn dialog_base_dir(path: &Path) -> Option<PathBuf> {
@@ -138,48 +138,22 @@ fn dialog_base_dir(path: &Path) -> Option<PathBuf> {
 }
 
 fn parse_dialog(raw: &str) -> Result<Dialog> {
-    match serde_json::from_str::<Dialog>(raw) {
-        Ok(dialog) => Ok(dialog),
-        Err(error) => {
-            if let Ok(value) = serde_json::from_str::<Value>(raw)
-                && looks_like_schema(&value)
-            {
-                bail!(
-                    "this looks like a JSON Schema, not a ratl dialog; \
-                     run `ratl --schema` to print the schema, or pass a dialog file such as `ratl.json`"
-                );
-            }
-            Err(error).context("invalid dialog JSON")
-        }
-    }
+    serde_yaml::from_str::<Dialog>(raw).context("invalid dialog YAML")
 }
 
-fn looks_like_schema(value: &Value) -> bool {
-    let object = match value.as_object() {
-        Some(object) => object,
-        None => return false,
-    };
-    if object.contains_key("$defs") || object.contains_key("$id") {
-        return true;
-    }
-    object.get("type").and_then(Value::as_str) == Some("object")
-        && object.contains_key("properties")
-        && !object.contains_key("children")
-}
-
-fn read_json_file(path: &Path) -> Result<String> {
+fn read_dialog_file(path: &Path) -> Result<String> {
     if path == Path::new("-") {
         let mut buffer = String::new();
         io::stdin()
             .read_to_string(&mut buffer)
-            .context("failed to read dialog JSON from stdin")?;
+            .context("failed to read dialog YAML from stdin")?;
         return Ok(buffer);
     }
     std::fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
 }
 
 fn run_tui(dialog: Dialog) -> Result<Outcome> {
-    // The dialog JSON may arrive on stdin (`cat dialog.json | ratl`), so stdin
+    // The dialog YAML may arrive on stdin (`cat dialog.yaml | ratl`), so stdin
     // does not have to be the terminal. Key events and raw mode come from the
     // controlling terminal (/dev/tty), which crossterm opens itself. Only fail
     // when there is no terminal at all (cron, a bare SSH command, CI).
@@ -232,7 +206,7 @@ fn has_controlling_terminal() -> bool {
 // The UI normally goes to stdout. When stdout is redirected or captured (for
 // example `result=$(ratl ...)`), draw on the controlling terminal instead so
 // the JSON result can still be written to stdout. stdin may be a pipe (the
-// dialog JSON); key events come from the controlling terminal.
+// dialog YAML); key events come from the controlling terminal.
 fn terminal_output() -> Result<Box<dyn Write>> {
     if io::stdout().is_terminal() {
         return Ok(Box::new(io::stdout()));

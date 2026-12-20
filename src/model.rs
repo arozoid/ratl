@@ -230,8 +230,7 @@ impl<'de> Deserialize<'de> for Dimension {
 }
 
 /// Colours and spacing used by a dialog.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Theme {
     pub foreground: ColorValue,
     pub background: ColorValue,
@@ -246,6 +245,92 @@ pub struct Theme {
     pub input_background: ColorValue,
     pub danger: ColorValue,
     pub error: ColorValue,
+}
+
+impl Theme {
+    pub fn preset(name: &str) -> Option<Self> {
+        let name = name.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+        let theme = match name.as_str() {
+            "forest" => Self::default(),
+            "dark" | "slate" => Self {
+                foreground: ColorValue(Color::Rgb(226, 232, 240)),
+                background: ColorValue(Color::Rgb(15, 23, 42)),
+                label: ColorValue(Color::Rgb(226, 232, 240)),
+                muted: ColorValue(Color::Rgb(148, 163, 184)),
+                border: ColorValue(Color::Rgb(96, 165, 250)),
+                title: ColorValue(Color::Rgb(241, 245, 249)),
+                accent: ColorValue(Color::Rgb(96, 165, 250)),
+                focus_foreground: ColorValue(Color::Rgb(15, 23, 42)),
+                focus_background: ColorValue(Color::Rgb(96, 165, 250)),
+                input_foreground: ColorValue(Color::Rgb(226, 232, 240)),
+                input_background: ColorValue(Color::Rgb(30, 41, 59)),
+                danger: ColorValue(Color::Rgb(248, 113, 113)),
+                error: ColorValue(Color::Rgb(248, 113, 113)),
+            },
+            "catppuccin" | "mocha" => Self {
+                foreground: ColorValue(Color::Rgb(205, 214, 244)),
+                background: ColorValue(Color::Rgb(30, 30, 46)),
+                label: ColorValue(Color::Rgb(205, 214, 244)),
+                muted: ColorValue(Color::Rgb(108, 112, 134)),
+                border: ColorValue(Color::Rgb(137, 180, 250)),
+                title: ColorValue(Color::Rgb(180, 190, 254)),
+                accent: ColorValue(Color::Rgb(166, 227, 161)),
+                focus_foreground: ColorValue(Color::Rgb(30, 30, 46)),
+                focus_background: ColorValue(Color::Rgb(137, 180, 250)),
+                input_foreground: ColorValue(Color::Rgb(205, 214, 244)),
+                input_background: ColorValue(Color::Rgb(49, 50, 68)),
+                danger: ColorValue(Color::Rgb(243, 139, 168)),
+                error: ColorValue(Color::Rgb(243, 139, 168)),
+            },
+            "nord" => Self {
+                foreground: ColorValue(Color::Rgb(216, 222, 233)),
+                background: ColorValue(Color::Rgb(46, 52, 64)),
+                label: ColorValue(Color::Rgb(236, 239, 244)),
+                muted: ColorValue(Color::Rgb(129, 161, 193)),
+                border: ColorValue(Color::Rgb(136, 192, 208)),
+                title: ColorValue(Color::Rgb(236, 239, 244)),
+                accent: ColorValue(Color::Rgb(163, 190, 140)),
+                focus_foreground: ColorValue(Color::Rgb(46, 52, 64)),
+                focus_background: ColorValue(Color::Rgb(136, 192, 208)),
+                input_foreground: ColorValue(Color::Rgb(236, 239, 244)),
+                input_background: ColorValue(Color::Rgb(59, 66, 82)),
+                danger: ColorValue(Color::Rgb(191, 97, 106)),
+                error: ColorValue(Color::Rgb(191, 97, 106)),
+            },
+            "light" => Self {
+                foreground: ColorValue(Color::Rgb(30, 41, 59)),
+                background: ColorValue(Color::Rgb(248, 250, 252)),
+                label: ColorValue(Color::Rgb(30, 41, 59)),
+                muted: ColorValue(Color::Rgb(100, 116, 139)),
+                border: ColorValue(Color::Rgb(59, 130, 246)),
+                title: ColorValue(Color::Rgb(15, 23, 42)),
+                accent: ColorValue(Color::Rgb(37, 99, 235)),
+                focus_foreground: ColorValue(Color::Rgb(255, 255, 255)),
+                focus_background: ColorValue(Color::Rgb(37, 99, 235)),
+                input_foreground: ColorValue(Color::Rgb(15, 23, 42)),
+                input_background: ColorValue(Color::Rgb(226, 232, 240)),
+                danger: ColorValue(Color::Rgb(220, 38, 38)),
+                error: ColorValue(Color::Rgb(220, 38, 38)),
+            },
+            "mono" | "high_contrast" => Self {
+                foreground: ColorValue(Color::White),
+                background: ColorValue(Color::Black),
+                label: ColorValue(Color::White),
+                muted: ColorValue(Color::Gray),
+                border: ColorValue(Color::White),
+                title: ColorValue(Color::White),
+                accent: ColorValue(Color::Cyan),
+                focus_foreground: ColorValue(Color::Black),
+                focus_background: ColorValue(Color::Cyan),
+                input_foreground: ColorValue(Color::White),
+                input_background: ColorValue(Color::DarkGray),
+                danger: ColorValue(Color::LightRed),
+                error: ColorValue(Color::LightRed),
+            },
+            _ => return None,
+        };
+        Some(theme)
+    }
 }
 
 impl Default for Theme {
@@ -267,6 +352,95 @@ impl Default for Theme {
             input_background: ColorValue(Color::Rgb(37, 40, 37)),
             danger: ColorValue(Color::LightRed),
             error: ColorValue(Color::Red),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum ThemeDef {
+            Name(String),
+            Full {
+                #[serde(default)]
+                preset: Option<String>,
+                #[serde(default)]
+                name: Option<String>,
+                #[serde(default)]
+                foreground: Option<ColorValue>,
+                #[serde(default)]
+                background: Option<ColorValue>,
+                #[serde(default)]
+                label: Option<ColorValue>,
+                #[serde(default)]
+                muted: Option<ColorValue>,
+                #[serde(default)]
+                border: Option<ColorValue>,
+                #[serde(default)]
+                title: Option<ColorValue>,
+                #[serde(default)]
+                accent: Option<ColorValue>,
+                #[serde(default)]
+                focus_foreground: Option<ColorValue>,
+                #[serde(default)]
+                focus_background: Option<ColorValue>,
+                #[serde(default)]
+                input_foreground: Option<ColorValue>,
+                #[serde(default)]
+                input_background: Option<ColorValue>,
+                #[serde(default)]
+                danger: Option<ColorValue>,
+                #[serde(default)]
+                error: Option<ColorValue>,
+            },
+        }
+
+        match ThemeDef::deserialize(deserializer)? {
+            ThemeDef::Name(name) => Theme::preset(&name)
+                .ok_or_else(|| D::Error::custom(format!("unknown theme preset {name:?}"))),
+            ThemeDef::Full {
+                preset,
+                name,
+                foreground,
+                background,
+                label,
+                muted,
+                border,
+                title,
+                accent,
+                focus_foreground,
+                focus_background,
+                input_foreground,
+                input_background,
+                danger,
+                error,
+            } => {
+                let base_name = preset.or(name);
+                let base = match base_name {
+                    Some(name) => Theme::preset(&name)
+                        .ok_or_else(|| D::Error::custom(format!("unknown theme preset {name:?}")))?,
+                    None => Theme::default(),
+                };
+                Ok(Theme {
+                    foreground: foreground.unwrap_or(base.foreground),
+                    background: background.unwrap_or(base.background),
+                    label: label.unwrap_or(base.label),
+                    muted: muted.unwrap_or(base.muted),
+                    border: border.unwrap_or(base.border),
+                    title: title.unwrap_or(base.title),
+                    accent: accent.unwrap_or(base.accent),
+                    focus_foreground: focus_foreground.unwrap_or(base.focus_foreground),
+                    focus_background: focus_background.unwrap_or(base.focus_background),
+                    input_foreground: input_foreground.unwrap_or(base.input_foreground),
+                    input_background: input_background.unwrap_or(base.input_background),
+                    danger: danger.unwrap_or(base.danger),
+                    error: error.unwrap_or(base.error),
+                })
+            }
         }
     }
 }
@@ -338,6 +512,27 @@ impl Align {
             Self::Right => ratatui::layout::Alignment::Right,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Justify {
+    #[default]
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossAlign {
+    #[default]
+    Stretch,
+    Start,
+    Center,
+    End,
 }
 
 /// How an image is fitted into the space its element was given.
@@ -562,6 +757,10 @@ pub enum Element {
     Spacer {
         #[serde(default = "default_spacer")]
         height: u16,
+        #[serde(default)]
+        width: Option<Dimension>,
+        #[serde(default)]
+        flex: u16,
     },
     Image {
         /// Image file to display. Relative paths are resolved against the
@@ -614,11 +813,19 @@ pub enum Element {
         #[serde(default)]
         gap: u16,
         #[serde(default)]
+        justify: Justify,
+        #[serde(default)]
+        align: CrossAlign,
+        #[serde(default)]
         children: Vec<Element>,
     },
     Column {
         #[serde(default)]
         gap: u16,
+        #[serde(default)]
+        justify: Justify,
+        #[serde(default)]
+        align: CrossAlign,
         #[serde(default)]
         children: Vec<Element>,
     },
@@ -629,6 +836,8 @@ pub enum Element {
         column_gap: u16,
         #[serde(default)]
         row_gap: u16,
+        #[serde(default)]
+        row_height: Option<u16>,
         #[serde(default)]
         children: Vec<Element>,
     },
@@ -786,6 +995,12 @@ pub struct Dialog {
     /// Allow Enter to submit the dialog or activate its focused button.
     #[serde(default = "default_enter_submits")]
     pub enter_submits: bool,
+    /// Vertical gap between top-level children.
+    #[serde(default)]
+    pub gap: u16,
+    /// Horizontal alignment of footer buttons.
+    #[serde(default = "default_buttons_align")]
+    pub buttons_align: Align,
     #[serde(default)]
     pub children: Vec<Element>,
     #[serde(default = "default_buttons")]
@@ -803,6 +1018,9 @@ fn default_max_width() -> u16 {
 }
 fn default_enter_submits() -> bool {
     true
+}
+fn default_buttons_align() -> Align {
+    Align::Right
 }
 
 impl Dialog {
@@ -976,7 +1194,7 @@ mod tests {
     use super::*;
 
     fn demo() -> Dialog {
-        serde_json::from_str(include_str!("../ratl.json")).expect("demo parses")
+        serde_yaml::from_str(include_str!("../ratl.yaml")).expect("demo parses")
     }
 
     #[test]
