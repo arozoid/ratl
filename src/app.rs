@@ -448,11 +448,20 @@ impl App {
                         max,
                         step,
                     }) => {
-                        let width = i128::from(region.area.width.saturating_sub(1).max(1));
-                        let offset = i128::from(column.saturating_sub(region.area.x)).min(width);
+                        // The rendered line is `[` + bar cells + `]` + ` ` +
+                        // value. Map the click onto the bar cells only; using
+                        // the full line width makes the filled bar land 1-3
+                        // cells short of the clicked position.
+                        let bar_width = (region.area.width as usize)
+                            .saturating_sub(value.to_string().len())
+                            .saturating_sub(4)
+                            .max(1) as i128;
+                        let cell = i128::from(column.saturating_sub(region.area.x))
+                            .saturating_sub(1)
+                            .clamp(1, bar_width);
                         let min = i128::from(*min);
                         let max = i128::from(*max);
-                        let raw = min + (max - min) * offset / width;
+                        let raw = min + (max - min) * cell / bar_width;
                         let step = i128::from((*step).max(1));
                         let snapped = min + (raw - min) / step * step;
                         *value = snapped.clamp(min, max) as i64;
@@ -464,7 +473,65 @@ impl App {
         }
     }
 
-    pub fn handle_scroll(&mut self, _column: u16, _row: u16, direction: i32) {
+    pub fn handle_scroll(&mut self, column: u16, row: u16, direction: i32) {
+        // A wheel over a select/radio should move through its options rather
+        // than scrolling the dialog container (which is a no-op when the
+        // dialog already fits on screen). Fall back to the focused choice so
+        // scrolling works even when the pointer sits between option rows.
+        let hovered = self
+            .mouse_regions
+            .iter()
+            .rev()
+            .find(|region| {
+                region
+                    .area
+                    .contains(ratatui::layout::Position::new(column, row))
+            })
+            .and_then(|region| match &region.target {
+                MouseTarget::ChoiceOption { id, .. } | MouseTarget::Control(id) => {
+                    Some(id.clone())
+                }
+                MouseTarget::Button(_) => None,
+            })
+            .filter(|id| {
+                matches!(self.states.get(id), Some(ControlState::Choice { .. }))
+            });
+        let from_pointer = hovered.is_some();
+        let choice_id = hovered.or_else(|| {
+            self.focused_control()
+                .filter(|id| matches!(self.states.get(*id), Some(ControlState::Choice { .. })))
+                .map(str::to_owned)
+        });
+        if let Some(id) = choice_id {
+            if from_pointer {
+                if let Some(position) = self
+                    .focusables
+                    .iter()
+                    .position(|target| *target == FocusTarget::Control(id.clone()))
+                {
+                    self.focus = position;
+                }
+            }
+            let length = match self.states.get(&id) {
+                Some(ControlState::Choice { options, .. }) => options.len(),
+                _ => 0,
+            };
+            let order = self.choice_order(&id, length);
+            if let Some(position) = order
+                .iter()
+                .position(|candidate| *candidate == self.current_choice(&id))
+            {
+                let target = if direction < 0 {
+                    position.saturating_sub(1)
+                } else {
+                    (position + 1).min(order.len() - 1)
+                };
+                if let Some(index) = order.get(target) {
+                    self.move_choice_cursor(&id, *index);
+                    return;
+                }
+            }
+        }
         self.scroll_by(direction.saturating_mul(3));
     }
 
@@ -651,7 +718,7 @@ impl App {
             return;
         }
 
-        let Some(ControlState::Choice { options, selected }) = self.states.get(&id) else {
+        let Some(ControlState::Choice { options, .. }) = self.states.get(&id) else {
             self.move_focus(delta);
             return;
         };
@@ -660,11 +727,7 @@ impl App {
             self.move_focus(delta);
             return;
         }
-        let current = if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) {
-            self.radio_focus.get(&id).copied().unwrap_or(*selected)
-        } else {
-            *selected
-        };
+        let current = self.current_choice(&id);
         let position = order.iter().position(|candidate| *candidate == current);
         let target = match (navigation, position, delta.cmp(&0)) {
             (OptionNavigation::Options, position, direction) => {
@@ -881,6 +944,20 @@ impl App {
             Some(order) if !order.is_empty() => order.clone(),
             Some(_) => Vec::new(),
             None => (0..length).collect(),
+        }
+    }
+
+    /// The option index the cursor currently points at, accounting for
+    /// radio groups that only move on Enter.
+    fn current_choice(&self, id: &str) -> usize {
+        let selected = match self.states.get(id) {
+            Some(ControlState::Choice { selected, .. }) => *selected,
+            _ => 0,
+        };
+        if self.radio_activation.get(id) == Some(&RadioActivation::Enter) {
+            self.radio_focus.get(id).copied().unwrap_or(selected)
+        } else {
+            selected
         }
     }
 
@@ -1661,6 +1738,95 @@ mod tests {
         assert_eq!(
             app.state("level").map(ControlState::to_json),
             Some(Value::from(100))
+        );
+    }
+
+    #[test]
+    fn wheel_scroll_cycles_focused_select_options() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"select","id":"theme","options":["one","two","three"],"selected":0}
+                ],
+                "buttons": [{"label":"OK","action":"submit"}]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_scroll(0, 0, 1);
+        assert_eq!(
+            app.state("theme").map(ControlState::to_json),
+            Some(Value::String("two".to_owned()))
+        );
+        app.handle_scroll(0, 0, 1);
+        assert_eq!(
+            app.state("theme").map(ControlState::to_json),
+            Some(Value::String("three".to_owned()))
+        );
+        app.handle_scroll(0, 0, 1);
+        assert_eq!(
+            app.state("theme").map(ControlState::to_json),
+            Some(Value::String("three".to_owned()))
+        );
+        app.handle_scroll(0, 0, -1);
+        assert_eq!(
+            app.state("theme").map(ControlState::to_json),
+            Some(Value::String("two".to_owned()))
+        );
+    }
+
+    #[test]
+    fn slider_click_fills_bar_up_to_the_clicked_cell() {
+        let json = r#"{
+            "children": [
+                {"type":"slider","id":"level","min":0,"max":100,"step":1,"value":0}
+            ]
+        }"#;
+        let click_value = |column: u16| {
+            let dialog: Dialog = serde_json::from_str(json).unwrap();
+            let mut app = App::new(dialog).unwrap();
+            app.mouse_regions.push(MouseRegion {
+                area: Rect::new(0, 0, 50, 1),
+                target: MouseTarget::Control("level".to_owned()),
+            });
+            app.handle_mouse(column, 0);
+            app.state("level").map(ControlState::to_json).unwrap()
+        };
+        // With a 50-wide line and a one-digit value the bar spans columns
+        // 1..=45; the old full-line mapping landed 1-3 cells short.
+        assert_eq!(click_value(1), Value::from(2));
+        assert_eq!(click_value(23), Value::from(48));
+        assert_eq!(click_value(46), Value::from(100));
+    }
+
+    #[test]
+    fn wheel_scroll_over_option_focuses_and_selects_that_control() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"checkbox","id":"enabled","label":"Enabled"},
+                    {"type":"select","id":"theme","options":["one","two","three"],"selected":0}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focused_control(), Some("theme"));
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focused_control(), None);
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 10, 1),
+            target: MouseTarget::ChoiceOption {
+                id: "theme".to_owned(),
+                index: 0,
+            },
+        });
+        app.handle_scroll(1, 0, 1);
+        assert_eq!(app.focused_control(), Some("theme"));
+        assert_eq!(
+            app.state("theme").map(ControlState::to_json),
+            Some(Value::String("two".to_owned()))
         );
     }
 }
