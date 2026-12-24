@@ -75,7 +75,7 @@ long dialogs scroll to keep the focused control visible. Page Up/Page Down and t
 
 ## mouse
 
-mouse input works in terminals with xterm mouse protocol support. clicking a field focuses it, clicking a checkbox toggles it, and clicking a radio/select option commits that choice. sliders can be adjusted by clicking their track, and footer buttons can be clicked normally.
+mouse input works in terminals with xterm mouse protocol support. clicking a field focuses it, clicking a checkbox toggles it, clicking a radio/select option commits that choice, and clicking a `shape_graph` rectangle reports `__graph:<id>:<value>`. sliders can be adjusted by clicking their track, and footer buttons can be clicked normally. right-clicking a button with a `menu` opens its dropdown.
 
 double-clicking a slider opens the numeric editor. text fields receive focus at the end of their current value and can then be edited with the keyboard.
 
@@ -99,8 +99,9 @@ a dialog is just a tree of elements, with containers holding other elements and 
   - `grid`: `columns`, `column_gap`, `row_gap`, optional `row_height`.
 - **text:** `label`, `separator`, `spacer` (`height`, optional `width`, `flex` to fill remaining row/column space).
 - **images:** `image` (PNG, JPEG, WebP, GIF, BMP and TIFF).
+- **graphs:** `shape_graph`, `bar_graph`, `line_graph`.
 - **controls:** `checkbox`, `radio`, `text`, `select`, `slider`.
-- **buttons:** a footer array with `submit`, `cancel` and `reset` actions. Use `buttons_align: left|center|right` on the dialog to position them.
+- **buttons:** a footer array with `submit`, `cancel`, `reset`, `reset:<id>`, `reset_box:<id>`, `focus:<id>` actions and optional dropdown `menu` items. Use `buttons_align: left|center|right` on the dialog to position them.
 
 rows split width between children (fixed-width items keep their size; others share the rest). columns allocate natural height; a `spacer` with `flex: 1` can push content apart. longer forms scroll with Page Up/Page Down or the mouse wheel, and focus navigation keeps the current control visible.
 
@@ -145,6 +146,60 @@ alt: Wallpaper preview
 - `alt` is shown if the image can't be decoded.
 
 images are loaded when the dialog opens, rather than on every redraw. it's just a terminal preview, not a graphics protocol.
+
+### graphs
+
+three graph element types share the same colour format as themes (names, hex strings, ANSI indexes or RGB arrays):
+
+- **`shape_graph`**: coloured rectangles, either proportional left-to-right (`layout: flow`, default) or placed with normalised coordinates (`layout: absolute`, `x`/`y`/`width`/`height` in `0.0..=1.0`). Each `item` has `label`, `size` (relative weight in flow layout), optional `color`, `text_color`, `value`, and optional multi-line label (`\n`). `height` sets rows (default `3`), and `legend: true` lists full labels under the diagram in two columns. Giving the graph an `id` makes its rectangles clickable; clicking reports `button: "__graph:<id>:<value>"` (falling back to the item label).
+- **`bar_graph`**: `bars` (`label`, `value`, optional `color`) with `direction: vertical|horizontal`, `height` (default `3`), and optional `max`. Vertical bars reserve one row underneath for labels.
+- **`line_graph`**: `series` (`name`, optional `color`, `points`) rendered as a braille plot with `height` (default `3`), optional `y_min`/`y_max`, optional `label` above, and `axes: true` (default) for right-aligned min/max labels on the left.
+
+```yaml
+- type: shape_graph
+  id: disk_map
+  height: 2
+  legend: true
+  items:
+  - label: "300MiB\nESP"
+    size: 300
+    color: "#659bd5"
+    value: "1"
+  - label: "unallocated"
+    size: 1
+    color: "#303030"
+    value: "free"
+```
+
+### buttons and dropdown menus
+
+button `action` values:
+
+| action | effect |
+| --- | --- |
+| `submit` / `cancel` | finish the dialog (default: `submit`) |
+| `reset` | reset **all** controls to their declared defaults and stay open |
+| `reset:<id>` (or `{"reset":"<id>"}`) | reset one control to its default |
+| `reset_box:<id>` (or `{"reset_box":"<id>"}`) | reset every control inside a named `box` |
+| `focus:<id>` | move keyboard focus to a control |
+
+a button can also carry a `menu`, turning the right mouse button (or left, or both) into a dropdown:
+
+```yaml
+buttons:
+- id: partition
+  label: Partition
+  action: submit          # normal left-click action
+  dropdown_on: right      # left|right|both (default: right)
+  menu:
+  - label: New partition
+    value: new
+  - label: Delete
+    value: delete
+    kind: danger
+```
+
+`dropdown_on: right` keeps normal left-click behaviour and opens the menu on right click (keyboard: `Space` opens it). `dropdown_on: left` maps left click to the menu and right click to `action` (keyboard `Enter` opens the menu). `dropdown_on: both` opens the menu from both mouse buttons. Selecting a menu item finishes the dialog with `button: "__menu:<button>:<value>"` (or `"action": "cancel"` for an item with `action: cancel`).
 
 ### options and controls
 

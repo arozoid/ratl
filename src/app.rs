@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use image::RgbaImage;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
 use ratatui::layout::Rect;
 use serde_json::{Map, Value};
 
 use crate::model::{
-    ButtonAction, ChoiceOption, Dialog, Element, OptionNavigation, RadioActivation,
+    ButtonAction, ChoiceOption, Dialog, Element, MenuItemAction, OptionNavigation, RadioActivation,
 };
 
 /// A decoded image, kept in RGBA so the renderer can blend transparency over
@@ -107,6 +107,16 @@ pub enum MouseTarget {
     Control(String),
     ChoiceOption { id: String, index: usize },
     Button(usize),
+    MenuItem { button: usize, index: usize },
+    GraphItem { id: String, value: String },
+}
+
+/// An open dropdown menu attached to a footer button.
+#[derive(Debug, Clone)]
+pub struct OpenMenu {
+    pub button: usize,
+    pub selected: usize,
+    pub area: Rect,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +162,7 @@ pub struct App {
     last_slider_click: Option<SliderClick>,
     /// Decoded images keyed by the path exactly as it appears in the dialog.
     pub images: HashMap<String, Result<LoadedImage, String>>,
+    pub menu: Option<OpenMenu>,
 }
 
 impl App {
@@ -219,6 +230,7 @@ impl App {
             search_ids,
             last_slider_click: None,
             images,
+            menu: None,
         })
     }
 
@@ -249,6 +261,10 @@ impl App {
 
         if self.slider_edit.is_some() {
             return self.slider_edit_key(key);
+        }
+
+        if let Some(action) = self.handle_menu_key(key) {
+            return action;
         }
 
         if let KeyCode::Char(character) = key.code
@@ -341,7 +357,88 @@ impl App {
         KeyAction::Continue
     }
 
-    pub fn handle_mouse(&mut self, column: u16, row: u16) -> KeyAction {
+    fn handle_menu_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
+        let menu = self.menu.clone()?;
+        let count = self.dialog.buttons.get(menu.button)?.menu.len();
+        if count == 0 {
+            self.menu = None;
+            return None;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.menu = None;
+                Some(KeyAction::Continue)
+            }
+            KeyCode::Up => {
+                if let Some(open) = &mut self.menu {
+                    open.selected = cycle(open.selected, -1, count);
+                }
+                Some(KeyAction::Continue)
+            }
+            KeyCode::Down => {
+                if let Some(open) = &mut self.menu {
+                    open.selected = cycle(open.selected, 1, count);
+                }
+                Some(KeyAction::Continue)
+            }
+            KeyCode::Home => {
+                if let Some(open) = &mut self.menu {
+                    open.selected = 0;
+                }
+                Some(KeyAction::Continue)
+            }
+            KeyCode::End => {
+                if let Some(open) = &mut self.menu {
+                    open.selected = count.saturating_sub(1);
+                }
+                Some(KeyAction::Continue)
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => Some(self.activate_menu_item()),
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.menu = None;
+                None
+            }
+            _ => Some(KeyAction::Continue),
+        }
+    }
+
+    fn open_menu(&mut self, index: usize) -> KeyAction {
+        if self
+            .dialog
+            .buttons
+            .get(index)
+            .is_some_and(|button| !button.menu.is_empty())
+        {
+            self.menu = Some(OpenMenu {
+                button: index,
+                selected: 0,
+                area: Rect::default(),
+            });
+        }
+        KeyAction::Continue
+    }
+
+    fn activate_menu_item(&mut self) -> KeyAction {
+        let Some(open) = self.menu.take() else {
+            return KeyAction::Continue;
+        };
+        let Some(button) = self.dialog.buttons.get(open.button) else {
+            return KeyAction::Continue;
+        };
+        let Some(item) = button.menu.get(open.selected) else {
+            return KeyAction::Continue;
+        };
+        let action = match item.action {
+            MenuItemAction::Submit => OutcomeAction::Submit,
+            MenuItemAction::Cancel => OutcomeAction::Cancel,
+        };
+        let name = format!("__menu:{}:{}", button.name(), item.value());
+        KeyAction::Finish(self.finish(action, Some(name)))
+    }
+
+    /// Handle a mouse click, with the mouse button deciding between a button's
+    /// normal click action and its dropdown menu (when configured).
+    pub fn handle_mouse(&mut self, column: u16, row: u16, mouse_button: MouseButton) -> KeyAction {
         let Some(region) = self
             .mouse_regions
             .iter()
@@ -353,11 +450,41 @@ impl App {
             })
             .cloned()
         else {
+            if self.menu.is_some() {
+                self.menu = None;
+            }
             return KeyAction::Continue;
         };
 
+        if let Some(open) = &self.menu
+            && !open.area.contains(ratatui::layout::Position::new(column, row))
+        {
+            self.menu = None;
+        }
+
         self.manual_scroll = false;
         match region.target {
+            MouseTarget::MenuItem { button, index } => {
+                if let Some(position) = self
+                    .focusables
+                    .iter()
+                    .position(|target| *target == FocusTarget::Button(button))
+                {
+                    self.focus = position;
+                }
+                self.menu = Some(OpenMenu {
+                    button,
+                    selected: index,
+                    area: Rect::default(),
+                });
+                self.activate_menu_item()
+            }
+            MouseTarget::GraphItem { id, value } => {
+                if mouse_button != MouseButton::Left {
+                    return KeyAction::Continue;
+                }
+                KeyAction::Finish(self.finish(OutcomeAction::Submit, Some(format!("__graph:{id}:{value}"))))
+            }
             MouseTarget::Button(index) => {
                 if let Some(position) = self
                     .focusables
@@ -365,6 +492,17 @@ impl App {
                     .position(|target| *target == FocusTarget::Button(index))
                 {
                     self.focus = position;
+                }
+                let Some(button) = self.dialog.buttons.get(index) else {
+                    return KeyAction::Continue;
+                };
+                if mouse_button == MouseButton::Right && button.menu.is_empty() {
+                    return KeyAction::Continue;
+                }
+                if !button.menu.is_empty()
+                    && button.dropdown_on.opens_on(mouse_button)
+                {
+                    return self.open_menu(index);
                 }
                 self.activate_button(index)
             }
@@ -491,7 +629,9 @@ impl App {
                 MouseTarget::ChoiceOption { id, .. } | MouseTarget::Control(id) => {
                     Some(id.clone())
                 }
-                MouseTarget::Button(_) => None,
+                MouseTarget::Button(_)
+                | MouseTarget::MenuItem { .. }
+                | MouseTarget::GraphItem { .. } => None,
             })
             .filter(|id| {
                 matches!(self.states.get(id), Some(ControlState::Choice { .. }))
@@ -555,7 +695,18 @@ impl App {
     fn activate_focused(&mut self) -> KeyAction {
         match self.focusables.get(self.focus).cloned() {
             Some(FocusTarget::Button(index)) if self.dialog.enter_submits => {
-                self.activate_button(index)
+                let opens_menu = self
+                    .dialog
+                    .buttons
+                    .get(index)
+                    .is_some_and(|button| {
+                        !button.menu.is_empty() && button.dropdown_on.keyboard_enter_opens()
+                    });
+                if opens_menu {
+                    self.open_menu(index)
+                } else {
+                    self.activate_button(index)
+                }
             }
             Some(FocusTarget::Button(_)) => KeyAction::Continue,
             Some(FocusTarget::Control(id))
@@ -613,19 +764,35 @@ impl App {
         let Some(button) = self.dialog.buttons.get(index) else {
             return KeyAction::Continue;
         };
-        let label = button.label.clone();
-        let id = button.id.clone();
-        match button.action {
+        let name = button.name().to_owned();
+        match button.action.clone() {
             ButtonAction::Submit => {
-                let name = id.unwrap_or(label);
                 KeyAction::Finish(self.finish(OutcomeAction::Submit, Some(name)))
             }
             ButtonAction::Cancel => {
-                let name = id.unwrap_or(label);
                 KeyAction::Finish(self.finish(OutcomeAction::Cancel, Some(name)))
             }
             ButtonAction::Reset => {
-                self.reset();
+                self.reset_all();
+                KeyAction::Continue
+            }
+            ButtonAction::ResetControl(id) => {
+                self.reset_element(&id);
+                KeyAction::Continue
+            }
+            ButtonAction::ResetBox(id) => {
+                self.reset_box(&id);
+                KeyAction::Continue
+            }
+            ButtonAction::Focus(id) => {
+                if let Some(position) = self
+                    .focusables
+                    .iter()
+                    .position(|target| *target == FocusTarget::Control(id.clone()))
+                {
+                    self.focus = position;
+                    self.manual_scroll = false;
+                }
                 KeyAction::Continue
             }
         }
@@ -647,7 +814,7 @@ impl App {
         }
     }
 
-    fn reset(&mut self) {
+    fn reset_all(&mut self) {
         let mut states = HashMap::new();
         let mut controls = Vec::new();
         collect_state(&self.dialog.children, &mut states, &mut controls);
@@ -671,6 +838,103 @@ impl App {
         self.slider_edit = None;
         self.visible_options.clear();
         self.last_slider_click = None;
+        self.menu = None;
+    }
+
+    fn find_control_element<'a>(elements: &'a [Element], id: &str) -> Option<&'a Element> {
+        for element in elements {
+            if element.control_id() == Some(id) {
+                return Some(element);
+            }
+            if let Element::Box {
+                id: Some(box_id),
+                search,
+                ..
+            } = element
+                && format!("__ratl_search_{box_id}") == id
+                && *search != crate::model::SearchMode::None
+            {
+                return Some(element);
+            }
+            if let Some(children) = element.children()
+                && let Some(found) = Self::find_control_element(children, id)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn reset_element(&mut self, id: &str) {
+        let Some(element) = Self::find_control_element(&self.dialog.children, id) else {
+            return;
+        };
+        let mut states = HashMap::new();
+        let mut focusables = Vec::new();
+        collect_state(std::slice::from_ref(element), &mut states, &mut focusables);
+        for (key, value) in states {
+            self.states.insert(key, value);
+        }
+        if let Element::Radio {
+            id,
+            selected,
+            activation,
+            navigation,
+            exit_on_enter,
+            start_unselected,
+            ..
+        } = element
+        {
+            self.radio_focus.insert(id.clone(), *selected);
+            self.radio_activation.insert(id.clone(), *activation);
+            self.option_navigation.insert(id.clone(), *navigation);
+            if *exit_on_enter {
+                self.radio_exit_on_enter.insert(id.clone());
+            } else {
+                self.radio_exit_on_enter.remove(id);
+            }
+            self.radio_active.insert(id.clone(), !*start_unselected);
+        }
+        if id.starts_with("__ratl_search_") {
+            self.visible_options.clear();
+        }
+    }
+
+    fn find_box_element<'a>(elements: &'a [Element], id: &str) -> Option<&'a Element> {
+        for element in elements {
+            if let Element::Box {
+                id: Some(box_id), ..
+            } = element
+                && box_id == id
+            {
+                return Some(element);
+            }
+            if let Some(children) = element.children()
+                && let Some(found) = Self::find_box_element(children, id)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn reset_box(&mut self, id: &str) {
+        let (has_search, mut ids) = match Self::find_box_element(&self.dialog.children, id) {
+            Some(Element::Box {
+                search, children, ..
+            }) => {
+                let mut ids = Vec::new();
+                collect_control_ids(children, &mut ids);
+                (*search != crate::model::SearchMode::None, ids)
+            }
+            _ => return,
+        };
+        if has_search {
+            self.reset_element(&format!("__ratl_search_{id}"));
+        }
+        for control_id in ids.drain(..) {
+            self.reset_element(&control_id);
+        }
     }
 
     fn move_focus(&mut self, delta: i32) {
@@ -874,7 +1138,18 @@ impl App {
 
     fn space_key(&mut self) -> Option<KeyAction> {
         match self.focusables.get(self.focus).cloned() {
-            Some(FocusTarget::Button(index)) => Some(self.activate_button(index)),
+            Some(FocusTarget::Button(index)) => {
+                if self
+                    .dialog
+                    .buttons
+                    .get(index)
+                    .is_some_and(|button| !button.menu.is_empty())
+                {
+                    Some(self.open_menu(index))
+                } else {
+                    Some(self.activate_button(index))
+                }
+            }
             Some(FocusTarget::Control(id)) => {
                 if matches!(self.states.get(&id), Some(ControlState::Text { .. })) {
                     self.edit_text(|text| text.insert(' '));
@@ -1269,6 +1544,17 @@ fn collect_search_scopes(
     }
 }
 
+fn collect_control_ids(elements: &[Element], ids: &mut Vec<String>) {
+    for element in elements {
+        if let Some(id) = element.control_id() {
+            ids.push(id.to_owned());
+        }
+        if let Some(children) = element.children() {
+            collect_control_ids(children, ids);
+        }
+    }
+}
+
 fn collect_state(
     elements: &[Element],
     states: &mut HashMap<String, ControlState>,
@@ -1499,7 +1785,7 @@ mod tests {
             target: MouseTarget::Button(0),
         });
         assert!(matches!(
-            app.handle_mouse(1, 0),
+            app.handle_mouse(1, 0, MouseButton::Left),
             KeyAction::Finish(_)
         ));
     }
@@ -1525,7 +1811,7 @@ mod tests {
             },
         });
         assert!(matches!(
-            app.handle_mouse(1, 0),
+            app.handle_mouse(1, 0, MouseButton::Left),
             KeyAction::Continue
         ));
         assert_eq!(
@@ -1706,8 +1992,8 @@ mod tests {
             area: Rect::new(0, 0, 20, 1),
             target: MouseTarget::Control("level".to_owned()),
         });
-        app.handle_mouse(10, 0);
-        app.handle_mouse(10, 0);
+        app.handle_mouse(10, 0, MouseButton::Left);
+        app.handle_mouse(10, 0, MouseButton::Left);
         assert!(app.slider_edit.is_some());
         for character in "937".chars() {
             app.handle_key(key(KeyCode::Char(character)));
@@ -1789,7 +2075,7 @@ mod tests {
                 area: Rect::new(0, 0, 50, 1),
                 target: MouseTarget::Control("level".to_owned()),
             });
-            app.handle_mouse(column, 0);
+            app.handle_mouse(column, 0, MouseButton::Left);
             app.state("level").map(ControlState::to_json).unwrap()
         };
         // With a 50-wide line and a one-digit value the bar spans columns
@@ -1828,5 +2114,185 @@ mod tests {
             app.state("theme").map(ControlState::to_json),
             Some(Value::String("two".to_owned()))
         );
+    }
+
+    #[test]
+    fn reset_action_restores_all_controls() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"text","id":"name","value":"Ada"},
+                    {"type":"checkbox","id":"loud","label":"Loud"},
+                    {"type":"select","id":"mode","options":["a","b"],"selected":0}
+                ],
+                "buttons": [{"label":"Reset","action":"reset"}]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.states.insert("name".into(), ControlState::Text {
+            value: "Grace".into(), cursor: 5, max_length: None,
+        });
+        app.states.insert("loud".into(), ControlState::Bool(true));
+        app.states.insert("mode".into(), ControlState::Choice {
+            options: vec![
+                ChoiceOption { label: "a".into(), value: "a".into() },
+                ChoiceOption { label: "b".into(), value: "b".into() },
+            ],
+            selected: 1,
+        });
+        assert!(matches!(app.activate_button(0), KeyAction::Continue));
+        assert_eq!(app.state("name").map(ControlState::to_json), Some(Value::String("Ada".into())));
+        assert_eq!(app.state("loud").map(ControlState::to_json), Some(Value::Bool(false)));
+        assert_eq!(app.state("mode").map(ControlState::to_json), Some(Value::String("a".into())));
+    }
+
+    #[test]
+    fn reset_one_control_leaves_others_untouched() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"text","id":"name","value":"Ada"},
+                    {"type":"text","id":"note","value":"note"},
+                    {"type":"radio","id":"mode","options":["a","b"],"selected":0}
+                ],
+                "buttons": [
+                    {"label":"Reset name","action":"reset:name"},
+                    {"label":"Reset mode","action":{"reset":"mode"}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.states.insert("name".into(), ControlState::Text {
+            value: "Grace".into(), cursor: 5, max_length: None,
+        });
+        app.states.insert("note".into(), ControlState::Text {
+            value: "changed".into(), cursor: 7, max_length: None,
+        });
+        app.states.insert("mode".into(), ControlState::Choice {
+            options: vec![
+                ChoiceOption { label: "a".into(), value: "a".into() },
+                ChoiceOption { label: "b".into(), value: "b".into() },
+            ],
+            selected: 1,
+        });
+        app.activate_button(0);
+        assert_eq!(app.state("name").map(ControlState::to_json), Some(Value::String("Ada".into())));
+        assert_eq!(app.state("note").map(ControlState::to_json), Some(Value::String("changed".into())));
+        app.activate_button(1);
+        assert_eq!(app.state("mode").map(ControlState::to_json), Some(Value::String("a".into())));
+    }
+
+    #[test]
+    fn reset_box_restores_only_controls_in_that_box() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"box","id":"left","children":[
+                        {"type":"text","id":"a","value":"default"},
+                        {"type":"text","id":"b","value":"default"}
+                    ]},
+                    {"type":"text","id":"outside","value":"default"}
+                ],
+                "buttons": [{"label":"Reset left","action":"reset_box:left"}]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        for id in ["a", "b", "outside"] {
+            app.states.insert(id.into(), ControlState::Text {
+                value: "edited".into(), cursor: 6, max_length: None,
+            });
+        }
+        app.activate_button(0);
+        assert_eq!(app.state("a").map(ControlState::to_json), Some(Value::String("default".into())));
+        assert_eq!(app.state("b").map(ControlState::to_json), Some(Value::String("default".into())));
+        assert_eq!(app.state("outside").map(ControlState::to_json), Some(Value::String("edited".into())));
+    }
+
+    #[test]
+    fn button_menu_left_action_and_right_dropdown() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [{"type":"label","text":"hi"}],
+                "buttons": [{
+                    "id":"part",
+                    "label":"Partition",
+                    "action":"submit",
+                    "menu": [
+                        {"label":"New","value":"new"},
+                        {"label":"Delete","value":"delete"}
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 10, 1),
+            target: MouseTarget::Button(0),
+        });
+        // Left click runs the normal action.
+        let KeyAction::Finish(outcome) = app.handle_mouse(1, 0, MouseButton::Left) else {
+            panic!("expected submit");
+        };
+        assert_eq!(outcome.button.as_deref(), Some("part"));
+        // Right click opens the dropdown.
+        app.handle_mouse(1, 0, MouseButton::Right);
+        assert!(app.menu.is_some());
+        app.menu.as_mut().unwrap().selected = 1;
+        let KeyAction::Finish(outcome) = app.handle_key(key(KeyCode::Enter)) else {
+            panic!("expected menu submit");
+        };
+        assert_eq!(outcome.button.as_deref(), Some("__menu:part:delete"));
+    }
+
+    #[test]
+    fn button_menu_both_sides_and_keyboard() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [{"type":"label","text":"hi"}],
+                "buttons": [{
+                    "label":"Menu",
+                    "dropdown_on":"both",
+                    "menu": [{"label":"Format"}]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 10, 1),
+            target: MouseTarget::Button(0),
+        });
+        app.handle_mouse(1, 0, MouseButton::Left);
+        assert!(app.menu.is_some());
+        let KeyAction::Finish(outcome) = app.handle_key(key(KeyCode::Enter)) else {
+            panic!("expected menu submit");
+        };
+        assert_eq!(outcome.button.as_deref(), Some("__menu:Menu:Format"));
+    }
+
+    #[test]
+    fn graph_item_click_reports_value() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [{"type":"label","text":"hi"}]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 5, 2),
+            target: MouseTarget::GraphItem {
+                id: "map".into(),
+                value: "2".into(),
+            },
+        });
+        let KeyAction::Finish(outcome) = app.handle_mouse(1, 0, MouseButton::Left) else {
+            panic!("expected graph click");
+        };
+        assert_eq!(outcome.button.as_deref(), Some("__graph:map:2"));
     }
 }

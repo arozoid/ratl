@@ -12,7 +12,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, ControlState, LoadedImage, MouseRegion, MouseTarget};
+use crate::app::{App, ControlState, LoadedImage, MouseRegion, MouseTarget, OpenMenu};
+use crate::graphs;
 use crate::model::{
     Align, BorderStyle, ButtonKind, CrossAlign, Direction, Element, ImageFit, Justify, SearchMode,
     StyleSpec, VerticalAlign,
@@ -185,8 +186,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     if !app.dialog.buttons.is_empty() {
+        let frame_area = frame.area();
         draw_buttons(
             frame.buffer_mut(),
+            frame_area,
             footer_area,
             app,
             focused_control.is_none(),
@@ -476,6 +479,40 @@ fn collect_search_text(element: &Element, fields: &mut Vec<String>) {
                 fields.push(alt.clone());
             }
         }
+        Element::ShapeGraph { id, items, .. } => {
+            if let Some(id) = id {
+                fields.push(id.clone());
+            }
+            for item in items {
+                fields.push(item.label.clone());
+            }
+        }
+        Element::BarGraph {
+            id, label, bars, ..
+        } => {
+            if let Some(id) = id {
+                fields.push(id.clone());
+            }
+            if let Some(label) = label {
+                fields.push(label.clone());
+            }
+            for bar in bars {
+                fields.push(bar.label.clone());
+            }
+        }
+        Element::LineGraph {
+            id, label, series, ..
+        } => {
+            if let Some(id) = id {
+                fields.push(id.clone());
+            }
+            if let Some(label) = label {
+                fields.push(label.clone());
+            }
+            for line in series {
+                fields.push(line.name.clone());
+            }
+        }
         Element::Row { children, .. }
         | Element::Column { children, .. }
         | Element::Grid { children, .. } => {
@@ -607,6 +644,72 @@ fn render_element(
                 *valign,
                 alt.as_deref(),
                 style,
+                area,
+                buffer,
+            );
+        }
+        Element::ShapeGraph {
+            id,
+            height,
+            layout,
+            legend,
+            style,
+            items,
+        } => {
+            let style = style.apply(context.app.dialog.theme.base());
+            buffer.set_style(area, style);
+            graphs::render_shape_graph(
+                id.as_deref(),
+                *height,
+                *layout,
+                *legend,
+                items,
+                &context.app.dialog.theme,
+                area,
+                buffer,
+                &mut context.mouse_regions,
+            );
+        }
+        Element::BarGraph {
+            height,
+            direction,
+            max,
+            style,
+            bars,
+            ..
+        } => {
+            let style = style.apply(context.app.dialog.theme.base());
+            buffer.set_style(area, style);
+            graphs::render_bar_graph(
+                *direction,
+                *height,
+                *max,
+                bars,
+                &context.app.dialog.theme,
+                area,
+                buffer,
+            );
+        }
+        Element::LineGraph {
+            label,
+            height,
+            y_min,
+            y_max,
+            axes,
+            style,
+            series,
+            ..
+        } => {
+            let style = style.apply(context.app.dialog.theme.base());
+            buffer.set_style(area, style);
+            graphs::render_line_graph(
+                label.as_deref(),
+                *height,
+                *y_min,
+                *y_max,
+                *axes,
+                series,
+                &context.app.dialog.theme,
                 area,
                 buffer,
             );
@@ -1585,8 +1688,9 @@ fn render_grid(
 
 fn draw_buttons(
     buffer: &mut Buffer,
+    frame_area: Rect,
     area: Rect,
-    app: &App,
+    app: &mut App,
     has_focus: bool,
     mouse_regions: &mut Vec<MouseRegion>,
 ) {
@@ -1595,9 +1699,10 @@ fn draw_buttons(
         .buttons
         .iter()
         .map(|button| {
+            let suffix = if button.menu.is_empty() { "" } else { "▾" };
             format!(
-                "{}{}{}",
-                app.dialog.symbols.button_left, button.label, app.dialog.symbols.button_right
+                "{}{}{}{}",
+                app.dialog.symbols.button_left, button.label, suffix, app.dialog.symbols.button_right
             )
         })
         .collect();
@@ -1643,6 +1748,89 @@ fn draw_buttons(
         buffer.set_stringn(x, area.y, label, width as usize, style);
         x = x.saturating_add(width).saturating_add(gap);
     }
+
+    if let Some(open) = app.menu.clone() {
+        draw_button_menu(buffer, frame_area, area, app, &open, mouse_regions);
+    }
+}
+
+fn draw_button_menu(
+    buffer: &mut Buffer,
+    frame_area: Rect,
+    footer_area: Rect,
+    app: &mut App,
+    open: &OpenMenu,
+    mouse_regions: &mut Vec<MouseRegion>,
+) {
+    let Some(button) = app.dialog.buttons.get(open.button) else {
+        app.menu = None;
+        return;
+    };
+    if button.menu.is_empty() {
+        app.menu = None;
+        return;
+    }
+    let max_label = button
+        .menu
+        .iter()
+        .map(|item| UnicodeWidthStr::width(item.label.as_str()))
+        .max()
+        .unwrap_or(0);
+    let width = (max_label as u16)
+        .saturating_add(5)
+        .max(10)
+        .min(frame_area.width.max(1));
+    let height = (button.menu.len() as u16).saturating_add(2).min(frame_area.height);
+    let x = footer_area
+        .right()
+        .saturating_sub(width)
+        .min(frame_area.right().saturating_sub(width))
+        .max(frame_area.x);
+    let y = footer_area.y.saturating_sub(height).max(frame_area.y);
+    let popup = Rect::new(x, y, width, height);
+
+    Clear.render(popup, buffer);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderStyle::Rounded.as_ratatui())
+        .border_style(app.dialog.theme.border())
+        .style(app.dialog.theme.base());
+    block.render(popup, buffer);
+
+    for (index, item) in button.menu.iter().enumerate() {
+        let row_y = popup.y.saturating_add(1).saturating_add(index as u16);
+        if row_y >= popup.bottom().saturating_sub(1) {
+            break;
+        }
+        let selected = index == open.selected;
+        let style = if selected {
+            app.dialog.theme.focus()
+        } else {
+            match item.kind {
+                crate::model::ButtonKind::Danger => Style::default()
+                    .fg(app.dialog.theme.danger.0)
+                    .bg(app.dialog.theme.background.0),
+                _ => app.dialog.theme.base(),
+            }
+        };
+        let row = Rect::new(popup.x.saturating_add(1), row_y, popup.width.saturating_sub(2), 1);
+        buffer.set_style(row, style);
+        let marker = if selected { "▸ " } else { "  " };
+        let line = format!("{marker}{}", item.label);
+        buffer.set_stringn(row.x, row_y, line, row.width as usize, style);
+        mouse_regions.push(MouseRegion {
+            area: row,
+            target: MouseTarget::MenuItem {
+                button: open.button,
+                index,
+            },
+        });
+    }
+    app.menu = Some(OpenMenu {
+        button: open.button,
+        selected: open.selected,
+        area: popup,
+    });
 }
 
 fn children_height(children: &[Element], width: u16, direction: Direction, gap: u16) -> u16 {
@@ -1682,6 +1870,18 @@ fn element_height(element: &Element, width: u16) -> u16 {
             }
         }
         Element::Image { height, .. } => *height,
+        Element::ShapeGraph {
+            height, legend, items, ..
+        } => graphs::shape_graph_height(*height, *legend, items),
+        Element::BarGraph {
+            direction,
+            height,
+            bars,
+            ..
+        } => graphs::bar_graph_height(*direction, *height, bars),
+        Element::LineGraph {
+            height, label, ..
+        } => graphs::line_graph_height(*height, label.as_deref()),
         Element::Box {
             direction,
             border,
@@ -2128,5 +2328,71 @@ mod tests {
             "│"
         );
         assert_eq!(terminal.backend().buffer()[(10, 1)].symbol(), "p");
+    }
+
+    #[test]
+    fn graphs_and_dropdown_menu_render_without_panicking() {
+        let dialog: Dialog = serde_yaml::from_str(
+            r##"
+            title: graphs
+            children:
+              - type: shape_graph
+                id: map
+                height: 2
+                legend: true
+                items:
+                  - label: "300M\nESP"
+                    size: 300
+                    color: "#659bd5"
+                  - label: "free"
+                    size: 1
+                    color: "#303030"
+              - type: bar_graph
+                label: usage
+                height: 4
+                bars:
+                  - label: root
+                    value: 42
+                    color: "#6aa84f"
+                  - label: home
+                    value: 78
+              - type: line_graph
+                label: load
+                height: 4
+                series:
+                  - name: cpu
+                    color: "#76b7ff"
+                    points: [1, 3, 2, 5]
+            buttons:
+              - label: Partition
+                menu:
+                  - label: New
+                  - label: Delete
+            "##,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(app
+            .mouse_regions
+            .iter()
+            .any(|region| matches!(region.target, MouseTarget::GraphItem { .. })));
+
+        app.menu = Some(OpenMenu {
+            button: 0,
+            selected: 0,
+            area: Rect::default(),
+        });
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(app.menu.as_ref().unwrap().area.width > 0);
+        assert_eq!(
+            app.mouse_regions
+                .iter()
+                .filter(|region| matches!(region.target, MouseTarget::MenuItem { .. }))
+                .count(),
+            2
+        );
     }
 }

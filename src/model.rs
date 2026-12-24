@@ -581,13 +581,101 @@ impl BorderStyle {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ButtonAction {
-    #[default]
     Submit,
     Cancel,
+    /// Reset every control in the dialog to its declared default.
     Reset,
+    /// Reset a single control to its declared default (`reset:<id>`).
+    ResetControl(String),
+    /// Reset every control inside a named box (`reset_box:<id>`).
+    ResetBox(String),
+    /// Move keyboard focus to a control (`focus:<id>`).
+    Focus(String),
+}
+
+impl Default for ButtonAction {
+    fn default() -> Self {
+        Self::Submit
+    }
+}
+
+impl<'de> Deserialize<'de> for ButtonAction {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RawAction {
+            Simple(String),
+            Detailed {
+                #[serde(default)]
+                action: Option<String>,
+                #[serde(default)]
+                reset: Option<String>,
+                #[serde(default)]
+                reset_box: Option<String>,
+                #[serde(default)]
+                focus: Option<String>,
+            },
+        }
+        match RawAction::deserialize(deserializer)? {
+            RawAction::Simple(text) => parse_button_action(&text).map_err(D::Error::custom),
+            RawAction::Detailed {
+                action,
+                reset,
+                reset_box,
+                focus,
+            } => {
+                if let Some(id) = reset {
+                    return Ok(Self::ResetControl(id));
+                }
+                if let Some(id) = reset_box {
+                    return Ok(Self::ResetBox(id));
+                }
+                if let Some(id) = focus {
+                    return Ok(Self::Focus(id));
+                }
+                parse_button_action(action.as_deref().unwrap_or("submit"))
+                    .map_err(D::Error::custom)
+            }
+        }
+    }
+}
+
+fn parse_button_action(text: &str) -> Result<ButtonAction, String> {
+    let text = text.trim();
+    match text {
+        "submit" => Ok(ButtonAction::Submit),
+        "cancel" => Ok(ButtonAction::Cancel),
+        "reset" => Ok(ButtonAction::Reset),
+        _ => {
+            if let Some(id) = text.strip_prefix("reset:") {
+                let id = id.trim();
+                if id.is_empty() {
+                    return Err("reset target must not be empty".to_owned());
+                }
+                return Ok(ButtonAction::ResetControl(id.to_owned()));
+            }
+            if let Some(id) = text.strip_prefix("reset_box:") {
+                let id = id.trim();
+                if id.is_empty() {
+                    return Err("reset_box target must not be empty".to_owned());
+                }
+                return Ok(ButtonAction::ResetBox(id.to_owned()));
+            }
+            if let Some(id) = text.strip_prefix("focus:") {
+                let id = id.trim();
+                if id.is_empty() {
+                    return Err("focus target must not be empty".to_owned());
+                }
+                return Ok(ButtonAction::Focus(id.to_owned()));
+            }
+            Err(format!("unknown button action {text:?}"))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -597,6 +685,130 @@ pub enum ButtonKind {
     Normal,
     Primary,
     Danger,
+}
+
+/// Which mouse button opens a button's dropdown menu.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DropdownTrigger {
+    Left,
+    #[default]
+    Right,
+    Both,
+}
+
+impl DropdownTrigger {
+    pub fn opens_on(self, button: crossterm::event::MouseButton) -> bool {
+        use crossterm::event::MouseButton;
+        match self {
+            Self::Left => button == MouseButton::Left,
+            Self::Right => button == MouseButton::Right,
+            Self::Both => matches!(button, MouseButton::Left | MouseButton::Right),
+        }
+    }
+
+    pub fn keyboard_enter_opens(self) -> bool {
+        matches!(self, Self::Left | Self::Both)
+    }
+}
+
+/// One selectable item in a button's dropdown menu.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MenuItem {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub action: MenuItemAction,
+    #[serde(default)]
+    pub kind: ButtonKind,
+}
+
+impl MenuItem {
+    pub fn value(&self) -> &str {
+        self.value.as_deref().unwrap_or(&self.label)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuItemAction {
+    #[default]
+    Submit,
+    Cancel,
+}
+
+/// Layout used by a shape graph.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeLayout {
+    /// Proportional rectangles laid out left to right, filling `height` rows.
+    #[default]
+    Flow,
+    /// Rectangles placed with explicit normalized `x`, `y`, `width`, `height`.
+    Absolute,
+}
+
+/// One colored rectangle in a shape graph.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeItem {
+    pub label: String,
+    /// Relative weight (or normalized width in absolute layout).
+    #[serde(default = "default_shape_size")]
+    pub size: f64,
+    /// Normalized position/size for absolute layout (0.0..=1.0).
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+    #[serde(default)]
+    pub width: Option<f64>,
+    #[serde(default)]
+    pub height: Option<f64>,
+    #[serde(default)]
+    pub color: Option<ColorValue>,
+    #[serde(default)]
+    pub text_color: Option<ColorValue>,
+    /// Value reported as `__graph:<id>:<value>` when clicked.
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+fn default_shape_size() -> f64 {
+    1.0
+}
+
+/// Direction of a bar graph.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphDirection {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BarDatum {
+    pub label: String,
+    #[serde(default)]
+    pub value: f64,
+    #[serde(default)]
+    pub color: Option<ColorValue>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineSeries {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<ColorValue>,
+    #[serde(default)]
+    pub points: Vec<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -682,6 +894,18 @@ pub struct ButtonSpec {
     pub action: ButtonAction,
     #[serde(default)]
     pub kind: ButtonKind,
+    /// Optional dropdown items. When set, `dropdown_on` chooses which mouse
+    /// button opens the menu while the other mouse button runs `action`.
+    #[serde(default)]
+    pub menu: Vec<MenuItem>,
+    #[serde(default)]
+    pub dropdown_on: DropdownTrigger,
+}
+
+impl ButtonSpec {
+    pub fn name(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.label)
+    }
 }
 
 fn default_buttons() -> Vec<ButtonSpec> {
@@ -691,12 +915,16 @@ fn default_buttons() -> Vec<ButtonSpec> {
             label: "OK".to_owned(),
             action: ButtonAction::Submit,
             kind: ButtonKind::Primary,
+            menu: Vec::new(),
+            dropdown_on: DropdownTrigger::default(),
         },
         ButtonSpec {
             id: Some("cancel".to_owned()),
             label: "Cancel".to_owned(),
             action: ButtonAction::Cancel,
             kind: ButtonKind::Normal,
+            menu: Vec::new(),
+            dropdown_on: DropdownTrigger::default(),
         },
     ]
 }
@@ -841,6 +1069,55 @@ pub enum Element {
         #[serde(default)]
         children: Vec<Element>,
     },
+    /// Colored rectangle diagram (proportional flow or normalized absolute).
+    ShapeGraph {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default = "default_graph_height")]
+        height: u16,
+        #[serde(default)]
+        layout: ShapeLayout,
+        /// List full labels under the diagram in two columns.
+        #[serde(default)]
+        legend: bool,
+        #[serde(default)]
+        style: StyleSpec,
+        items: Vec<ShapeItem>,
+    },
+    /// Vertical or horizontal bar chart.
+    BarGraph {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default = "default_graph_height")]
+        height: u16,
+        #[serde(default)]
+        direction: GraphDirection,
+        #[serde(default)]
+        max: Option<f64>,
+        #[serde(default)]
+        style: StyleSpec,
+        bars: Vec<BarDatum>,
+    },
+    /// Braille line chart supporting multiple overlaid series.
+    LineGraph {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default = "default_graph_height")]
+        height: u16,
+        #[serde(default)]
+        y_min: Option<f64>,
+        #[serde(default)]
+        y_max: Option<f64>,
+        #[serde(default = "default_true")]
+        axes: bool,
+        #[serde(default)]
+        style: StyleSpec,
+        series: Vec<LineSeries>,
+    },
     Checkbox {
         id: String,
         label: String,
@@ -935,6 +1212,12 @@ fn default_slider_max() -> i64 {
 }
 fn default_slider_step() -> u32 {
     1
+}
+fn default_graph_height() -> u16 {
+    3
+}
+fn default_true() -> bool {
+    true
 }
 
 impl Element {
@@ -1048,6 +1331,10 @@ impl Dialog {
         let mut ids = HashSet::new();
         validate_elements(&self.children, &mut ids)?;
 
+        let mut control_ids = HashSet::new();
+        let mut box_ids = HashSet::new();
+        collect_ids_and_boxes(&self.children, &mut control_ids, &mut box_ids);
+
         let mut button_labels = HashSet::new();
         for button in &self.buttons {
             if button.label.trim().is_empty() {
@@ -1061,8 +1348,60 @@ impl Dialog {
                     return Err(format!("duplicate button id {id:?}"));
                 }
             }
+            for item in &button.menu {
+                if item.label.trim().is_empty() {
+                    return Err("dropdown menu item labels must not be empty".to_owned());
+                }
+            }
+            match &button.action {
+                ButtonAction::ResetControl(id) => {
+                    if !control_ids.contains(id) {
+                        return Err(format!("button reset target {id:?} does not exist"));
+                    }
+                }
+                ButtonAction::ResetBox(id) => {
+                    if !box_ids.contains(id) {
+                        return Err(format!("button reset_box target {id:?} does not exist"));
+                    }
+                }
+                ButtonAction::Focus(id) => {
+                    if !control_ids.contains(id) {
+                        return Err(format!("button focus target {id:?} does not exist"));
+                    }
+                }
+                _ => {}
+            }
         }
         Ok(())
+    }
+}
+
+fn collect_ids_and_boxes(
+    elements: &[Element],
+    control_ids: &mut HashSet<String>,
+    box_ids: &mut HashSet<String>,
+) {
+    for element in elements {
+        if let Some(id) = element.control_id() {
+            control_ids.insert(id.to_owned());
+        }
+        match element {
+            Element::Box { id: Some(id), search, .. } => {
+                box_ids.insert(id.clone());
+                if *search != SearchMode::None {
+                    control_ids.insert(format!("__ratl_search_{id}"));
+                }
+            }
+            Element::ShapeGraph { id: Some(id), .. }
+            | Element::BarGraph { id: Some(id), .. }
+            | Element::LineGraph { id: Some(id), .. } => {
+                control_ids.insert(id.clone());
+            }
+            _ => {}
+        }
+        if let Some(children) = element.children() {
+            collect_ids_and_boxes(children, control_ids, box_ids);
+        }
     }
 }
 
@@ -1071,6 +1410,20 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
         if let Some(id) = element.control_id() {
             if id.trim().is_empty() {
                 return Err("control ids must not be empty".to_owned());
+            }
+            if !ids.insert(id.to_owned()) {
+                return Err(format!("duplicate control id {id:?}"));
+            }
+        }
+        let graph_id = match element {
+            Element::ShapeGraph { id, .. }
+            | Element::BarGraph { id, .. }
+            | Element::LineGraph { id, .. } => id.as_deref(),
+            _ => None,
+        };
+        if let Some(id) = graph_id {
+            if id.trim().is_empty() {
+                return Err("graph ids must not be empty".to_owned());
             }
             if !ids.insert(id.to_owned()) {
                 return Err(format!("duplicate control id {id:?}"));
@@ -1167,6 +1520,96 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
             }
             Element::Grid { columns: 0, .. } => {
                 return Err("grid columns must be greater than zero".to_owned());
+            }
+            Element::ShapeGraph {
+                id,
+                height,
+                layout,
+                items,
+                ..
+            } => {
+                if *height == 0 {
+                    return Err("shape_graph height must be greater than zero".to_owned());
+                }
+                if items.is_empty() {
+                    return Err("shape_graph items must not be empty".to_owned());
+                }
+                for item in items {
+                    if !item.size.is_finite() || item.size <= 0.0 {
+                        return Err(format!(
+                            "shape_graph {} item {:?} has non-positive size",
+                            id.as_deref().unwrap_or(""),
+                            item.label
+                        ));
+                    }
+                    if *layout == ShapeLayout::Absolute {
+                        for (field, coord) in [
+                            ("x", item.x),
+                            ("y", item.y),
+                            ("width", item.width),
+                            ("height", item.height),
+                        ] {
+                            if let Some(value) = coord
+                                && (!value.is_finite() || !(0.0..=1.0).contains(&value))
+                            {
+                                return Err(format!(
+                                    "shape_graph item {:?} has {field} outside 0.0..=1.0",
+                                    item.label
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            Element::BarGraph {
+                id,
+                height,
+                max,
+                bars,
+                ..
+            } => {
+                if *height == 0 {
+                    return Err("bar_graph height must be greater than zero".to_owned());
+                }
+                if bars.is_empty() {
+                    return Err("bar_graph bars must not be empty".to_owned());
+                }
+                if max.is_some_and(|max| !max.is_finite() || max <= 0.0) {
+                    return Err(format!("bar_graph {id:?} has non-positive max"));
+                }
+                for bar in bars {
+                    if !bar.value.is_finite() || bar.value < 0.0 {
+                        return Err(format!(
+                            "bar_graph {id:?} bar {:?} has negative value",
+                            bar.label
+                        ));
+                    }
+                }
+            }
+            Element::LineGraph {
+                id,
+                height,
+                y_min,
+                y_max,
+                series,
+                ..
+            } => {
+                if *height == 0 {
+                    return Err("line_graph height must be greater than zero".to_owned());
+                }
+                if series.is_empty() {
+                    return Err("line_graph series must not be empty".to_owned());
+                }
+                if let (Some(min), Some(max)) = (y_min, y_max)
+                    && min >= max
+                {
+                    return Err(format!("line_graph {id:?} has y_min >= y_max"));
+                }
+                for line in series {
+                    if line.points.iter().any(|point| !point.is_finite()) {
+                        return Err(format!("line_graph {id:?} has non-finite points"));
+                    }
+                }
             }
             _ => {}
         }
@@ -1299,5 +1742,112 @@ mod tests {
         let dialog: Dialog =
             serde_json::from_str(r#"{"children":[{"type":"image","path":""}]}"#).unwrap();
         assert!(dialog.validate().unwrap_err().contains("path"));
+    }
+
+    #[test]
+    fn graph_elements_parse_and_validate() {
+        let dialog: Dialog = serde_yaml::from_str(
+            r##"
+            children:
+              - type: shape_graph
+                id: map
+                height: 2
+                legend: true
+                items:
+                  - label: "300 MiB\nESP"
+                    size: 300
+                    color: "#659bd5"
+                  - label: "free"
+                    size: 1
+                    color: "#2a2a2a"
+              - type: bar_graph
+                label: usage
+                height: 6
+                bars:
+                  - label: root
+                    value: 42
+                    color: "#6aa84f"
+              - type: line_graph
+                label: load
+                height: 5
+                series:
+                  - name: cpu
+                    color: "#76b7ff"
+                    points: [1, 3, 2, 5]
+            buttons:
+              - label: Reset map
+                action: reset:map
+            "##,
+        )
+        .unwrap();
+        dialog.validate().unwrap();
+        assert!(matches!(dialog.children[0], Element::ShapeGraph { .. }));
+        assert!(matches!(dialog.children[1], Element::BarGraph { .. }));
+        assert!(matches!(dialog.children[2], Element::LineGraph { .. }));
+    }
+
+    #[test]
+    fn absolute_shape_coords_are_bounded() {
+        let dialog: Dialog = serde_yaml::from_str(
+            r#"
+            children:
+              - type: shape_graph
+                layout: absolute
+                height: 3
+                items:
+                  - label: too-wide
+                    size: 1
+                    x: 0.1
+                    width: 1.5
+            "#,
+        )
+        .unwrap();
+        assert!(dialog
+            .validate()
+            .unwrap_err()
+            .contains("outside 0.0..=1.0"));
+    }
+
+    #[test]
+    fn button_actions_parse_all_forms() {
+        let dialog: Dialog = serde_yaml::from_str(
+            r#"
+            children:
+              - type: text
+                id: name
+              - type: box
+                id: pane
+                children:
+                  - type: text
+                    id: inside
+            buttons:
+              - label: All
+                action: reset
+              - label: One
+                action: reset:name
+              - label: Box
+                action: reset_box:pane
+              - label: Focus
+                action: focus:inside
+            "#,
+        )
+        .unwrap();
+        dialog.validate().unwrap();
+        assert_eq!(dialog.buttons[0].action, ButtonAction::Reset);
+        assert_eq!(dialog.buttons[1].action, ButtonAction::ResetControl("name".into()));
+        assert_eq!(dialog.buttons[2].action, ButtonAction::ResetBox("pane".into()));
+        assert_eq!(dialog.buttons[3].action, ButtonAction::Focus("inside".into()));
+    }
+
+    #[test]
+    fn unknown_button_action_is_rejected() {
+        let error = serde_yaml::from_str::<Dialog>(
+            r#"
+            children: [{"type":"label","text":"hi"}]
+            buttons: [{"label":"Bad","action":"explode"}]
+            "#,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("unknown button action"));
     }
 }

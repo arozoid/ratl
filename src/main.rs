@@ -1,6 +1,7 @@
 //! ratl — declarative terminal dialogs powered by ratatui.
 
 mod app;
+mod graphs;
 mod model;
 mod ui;
 
@@ -174,17 +175,26 @@ fn run_tui(dialog: Dialog) -> Result<Outcome> {
                 KeyAction::Continue => {}
                 KeyAction::Finish(outcome) => return Ok(outcome),
             },
-            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
-                match app.handle_mouse(mouse.column, mouse.row) {
-                    KeyAction::Continue => {}
-                    KeyAction::Finish(outcome) => return Ok(outcome),
+            Event::Mouse(mouse) => {
+                let click_button = match mouse.kind {
+                    MouseEventKind::Down(MouseButton::Left) => Some(MouseButton::Left),
+                    MouseEventKind::Down(MouseButton::Right) => Some(MouseButton::Right),
+                    MouseEventKind::ScrollUp => {
+                        app.handle_scroll(mouse.column, mouse.row, -1);
+                        None
+                    }
+                    MouseEventKind::ScrollDown => {
+                        app.handle_scroll(mouse.column, mouse.row, 1);
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(button) = click_button
+                    && let KeyAction::Finish(outcome) =
+                        app.handle_mouse(mouse.column, mouse.row, button)
+                {
+                    return Ok(outcome);
                 }
-            }
-            Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollUp => {
-                app.handle_scroll(mouse.column, mouse.row, -1);
-            }
-            Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollDown => {
-                app.handle_scroll(mouse.column, mouse.row, 1);
             }
             Event::Resize(_, _) => {}
             _ => {}
