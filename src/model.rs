@@ -1020,6 +1020,8 @@ pub struct ButtonSpec {
     pub menu: Vec<MenuItem>,
     #[serde(default)]
     pub dropdown_on: DropdownTrigger,
+    #[serde(default)]
+    pub label_style: StyleSpec,
 }
 
 impl ButtonSpec {
@@ -1037,6 +1039,7 @@ fn default_buttons() -> Vec<ButtonSpec> {
             kind: ButtonKind::Primary,
             menu: Vec::new(),
             dropdown_on: DropdownTrigger::default(),
+            label_style: StyleSpec::default(),
         },
         ButtonSpec {
             id: Some("cancel".to_owned()),
@@ -1045,6 +1048,7 @@ fn default_buttons() -> Vec<ButtonSpec> {
             kind: ButtonKind::Normal,
             menu: Vec::new(),
             dropdown_on: DropdownTrigger::default(),
+            label_style: StyleSpec::default(),
         },
     ]
 }
@@ -1338,6 +1342,8 @@ pub enum Element {
     /// Aligned, selectable table with a header row.
     Table {
         id: String,
+        #[serde(default = "default_true")]
+        interactive: bool,
         #[serde(default)]
         label: Option<String>,
         #[serde(default)]
@@ -1372,6 +1378,20 @@ pub enum Element {
         style: StyleSpec,
         #[serde(flatten)]
         meta: ControlMeta,
+    },
+    /// Lightweight wrapped code text with optional local scrolling and copy.
+    Code {
+        #[serde(default)]
+        id: Option<String>,
+        text: String,
+        #[serde(default)]
+        width: Option<Dimension>,
+        #[serde(default)]
+        height: Option<u16>,
+        #[serde(default)]
+        copy: bool,
+        #[serde(default)]
+        style: StyleSpec,
     },
     Slider {
         id: String,
@@ -1500,9 +1520,11 @@ impl Element {
             | Self::Radio { id, .. }
             | Self::Text { id, .. }
             | Self::Select { id, .. }
-            | Self::Table { id, .. }
             | Self::Number { id, .. }
             | Self::Slider { id, .. } => Some(id),
+            Self::Table {
+                id, interactive, ..
+            } => interactive.then_some(id),
             _ => None,
         }
     }

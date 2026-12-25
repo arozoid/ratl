@@ -10,7 +10,7 @@ use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, ControlState, LoadedImage, MouseRegion, MouseTarget, OpenMenu};
 use crate::graphs;
@@ -316,7 +316,21 @@ fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element>
                     .as_deref()
                     .is_none_or(|condition| app.condition_matches(condition))
                 {
-                    result.push(element.clone());
+                    let mut cloned = element.clone();
+                    if let Element::Text {
+                        id,
+                        kind: TextKind::Date,
+                        rows,
+                        ..
+                    } = &mut cloned
+                    {
+                        *rows = if app.open_date.as_deref() == Some(id.as_str()) {
+                            8
+                        } else {
+                            1
+                        };
+                    }
+                    result.push(cloned);
                 }
             }
             Element::Number { visible_when, .. } => {
@@ -482,6 +496,7 @@ fn filter_search_element(
         }
         Element::Table {
             id,
+            interactive,
             label,
             headers,
             rows,
@@ -524,6 +539,7 @@ fn filter_search_element(
             visible.insert(id.clone(), kept);
             Some(Element::Table {
                 id: id.clone(),
+                interactive: *interactive,
                 label: label.clone(),
                 headers: headers.clone(),
                 rows: filtered,
@@ -671,6 +687,10 @@ fn element_matches(element: &Element, query: &str, mode: SearchMode) -> bool {
 fn collect_search_text(element: &Element, fields: &mut Vec<String>) {
     match element {
         Element::Label { text, .. } => fields.push(text.clone()),
+        Element::Code { text, id, .. } => {
+            fields.push(text.clone());
+            fields.extend(id.iter().cloned());
+        }
         Element::Table { headers, rows, .. } => {
             fields.extend(headers.iter().cloned());
             for row in rows {
@@ -1365,13 +1385,17 @@ fn render_element(
             }
             let input_height = match kind {
                 TextKind::Textarea => (*rows).min(area.bottom().saturating_sub(input_y)),
-                TextKind::Date => 8.min(area.bottom().saturating_sub(input_y)),
+                TextKind::Date => (*rows).min(area.bottom().saturating_sub(input_y)),
                 _ => 1,
             };
             let input_area = Rect::new(area.x, input_y, area.width, input_height);
             context.mouse_regions.push(MouseRegion {
                 area: input_area,
-                target: MouseTarget::Control(id.clone()),
+                target: if *kind == TextKind::Date && *rows <= 1 {
+                    MouseTarget::DateField(id.clone())
+                } else {
+                    MouseTarget::Control(id.clone())
+                },
             });
             let mut input_style = style.apply(context.app.dialog.theme.input());
             if !context.app.control_enabled(id) {
@@ -1386,6 +1410,34 @@ fn render_element(
                 _ => ("", 0),
             };
             if *kind == TextKind::Date {
+                if *rows <= 1 {
+                    let shown = if value.is_empty() {
+                        "Choose date ▾"
+                    } else {
+                        value
+                    };
+                    buffer.set_stringn(
+                        input_area.x,
+                        input_area.y,
+                        shown,
+                        input_area.width as usize,
+                        input_style,
+                    );
+                    if let Some(description) = meta.description.as_deref().or(meta.help.as_deref())
+                    {
+                        let y = input_area.bottom();
+                        if y < area.bottom() {
+                            buffer.set_stringn(
+                                area.x,
+                                y,
+                                description,
+                                area.width as usize,
+                                context.app.dialog.theme.muted(),
+                            );
+                        }
+                    }
+                    return;
+                }
                 let (year, month, selected) = parse_date(value).unwrap_or((2024, 1, 1));
                 let month_name = [
                     "January",
@@ -1840,6 +1892,7 @@ fn render_element(
         }
         Element::Table {
             id,
+            interactive,
             label,
             headers,
             rows,
@@ -1855,6 +1908,7 @@ fn render_element(
             render_table(
                 context,
                 id,
+                *interactive,
                 label.as_deref(),
                 headers,
                 rows,
@@ -1864,6 +1918,26 @@ fn render_element(
                 *borders,
                 *margin,
                 *padding,
+                style,
+                area,
+                buffer,
+            );
+        }
+        Element::Code {
+            id,
+            text,
+            width: code_width,
+            height,
+            copy,
+            style,
+        } => {
+            render_code(
+                context,
+                id.as_deref(),
+                text,
+                *code_width,
+                *height,
+                *copy,
                 style,
                 area,
                 buffer,
@@ -2629,6 +2703,7 @@ fn draw_buttons(
                 .bg(app.dialog.theme.background.0)
                 .add_modifier(Modifier::BOLD),
         };
+        style = button.label_style.apply(style);
         if focused {
             style = app.dialog.theme.focus();
         }
@@ -2757,6 +2832,114 @@ fn children_height(children: &[Element], width: u16, direction: Direction, gap: 
     }
 }
 
+fn code_lines(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = vec![String::new()];
+    let mut used = 0usize;
+    for character in text.chars() {
+        if character == '\n' {
+            lines.push(String::new());
+            used = 0;
+            continue;
+        }
+        let character_width = UnicodeWidthChar::width(character).unwrap_or(0).max(1);
+        if used > 0 && used + character_width > width {
+            lines.push(String::new());
+            used = 0;
+        }
+        lines.last_mut().expect("code has a line").push(character);
+        used += character_width;
+    }
+    lines
+}
+
+fn render_code(
+    context: &mut RenderContext<'_>,
+    id: Option<&str>,
+    text: &str,
+    requested_width: Option<crate::model::Dimension>,
+    requested_height: Option<u16>,
+    copy: bool,
+    style: &StyleSpec,
+    area: Rect,
+    buffer: &mut Buffer,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = requested_width
+        .map_or(area.width, |value| {
+            value.resolve(area.width).min(area.width)
+        })
+        .max(1);
+    let x = area.x;
+    let mut y = area.y;
+    if copy {
+        let label = "[ copy ]";
+        let button_width = (UnicodeWidthStr::width(label) as u16).min(width);
+        let button_x = x.saturating_add(width.saturating_sub(button_width));
+        let button_area = Rect::new(button_x, y, button_width, 1);
+        context.mouse_regions.push(MouseRegion {
+            area: button_area,
+            target: MouseTarget::CodeCopy(text.to_owned()),
+        });
+        buffer.set_stringn(
+            button_x,
+            y,
+            label,
+            button_width as usize,
+            context.app.dialog.theme.muted(),
+        );
+        y = y.saturating_add(1);
+    }
+    let content_height = area.bottom().saturating_sub(y);
+    let code_width = width.min(area.right().saturating_sub(x));
+    let lines = code_lines(text, code_width as usize);
+    let visible = requested_height
+        .unwrap_or(content_height)
+        .min(content_height);
+    let offset = id
+        .and_then(|id| context.app.container_scroll.get(&format!("__code:{id}")))
+        .copied()
+        .unwrap_or(0) as usize;
+    if let Some(id) = id {
+        context.mouse_regions.push(MouseRegion {
+            area: Rect::new(x, y, code_width, content_height),
+            target: MouseTarget::ScrollBox(format!("__code:{id}")),
+        });
+    }
+    let base = style.apply(context.app.dialog.theme.input());
+    let punctuation = context.app.dialog.theme.muted();
+    for (line_index, line) in lines.iter().skip(offset).take(visible as usize).enumerate() {
+        let mut cell_x = x;
+        for character in line.chars() {
+            if cell_x >= x.saturating_add(code_width) {
+                break;
+            }
+            let char_width = UnicodeWidthChar::width(character).unwrap_or(0).max(1) as u16;
+            let special = "<>:;\"'()[]{}\\|`".contains(character);
+            buffer.set_stringn(
+                cell_x,
+                y + line_index as u16,
+                character.to_string(),
+                char_width as usize,
+                if special { punctuation } else { base },
+            );
+            cell_x = cell_x.saturating_add(char_width);
+        }
+    }
+    if lines.len() > offset.saturating_add(visible as usize) && code_width > 0 && content_height > 0
+    {
+        buffer.set_stringn(
+            x.saturating_add(code_width).saturating_sub(1),
+            y.saturating_add(visible).saturating_sub(1),
+            "↓",
+            1,
+            punctuation,
+        );
+    }
+}
+
 fn element_height(element: &Element, width: u16) -> u16 {
     match element {
         Element::Label { text, .. } => wrapped_height(text, width),
@@ -2774,6 +2957,21 @@ fn element_height(element: &Element, width: u16) -> u16 {
             }
         }
         Element::Image { height, .. } => *height,
+        Element::Code {
+            text,
+            width: code_width,
+            height,
+            copy,
+            ..
+        } => {
+            let code_width = code_width
+                .map_or(width, |value| value.resolve(width).min(width))
+                .max(1);
+            let wrapped = code_lines(text, code_width as usize).len() as u16;
+            height
+                .unwrap_or(wrapped.max(1))
+                .saturating_add(u16::from(*copy))
+        }
         Element::ShapeGraph {
             height,
             legend,
@@ -2895,7 +3093,7 @@ fn element_height(element: &Element, width: u16) -> u16 {
             ..
         } => (match kind {
             TextKind::Textarea => *rows,
-            TextKind::Date => 8,
+            TextKind::Date => *rows,
             _ => 1,
         })
         .saturating_add(u16::from(
@@ -2975,6 +3173,7 @@ fn pad_cell(text: &str, width: usize, align: Align) -> String {
 fn render_table(
     context: &mut RenderContext<'_>,
     id: &str,
+    interactive: bool,
     label: Option<&str>,
     headers: &[String],
     rows: &[crate::model::TableRow],
@@ -3031,8 +3230,10 @@ fn render_table(
             .height
             .saturating_sub(padding.top.saturating_add(padding.bottom)),
     );
-    context.focus_rects.insert(id.to_owned(), area);
-    let focused = context.focused_control == Some(id);
+    if interactive {
+        context.focus_rects.insert(id.to_owned(), area);
+    }
+    let focused = interactive && context.focused_control == Some(id);
     let base = style.apply(context.app.dialog.theme.label());
     let current = match context.app.state(id) {
         Some(ControlState::Choice { selected, .. }) => *selected,
@@ -3087,9 +3288,17 @@ fn render_table(
         }
     }
     // Reserve two cells for the selection marker and two spaces per gutter.
+    let marker_width = if interactive {
+        UnicodeWidthStr::width(context.app.dialog.symbols.select_selected.as_str()).max(
+            UnicodeWidthStr::width(context.app.dialog.symbols.select_unselected.as_str()),
+        ) + 1
+    } else {
+        0
+    };
+    let gutter_width = 2 * cols.saturating_sub(1);
     let budget = (area.width as usize)
-        .saturating_sub(2)
-        .saturating_sub(2 * cols.saturating_sub(1))
+        .saturating_sub(marker_width)
+        .saturating_sub(gutter_width)
         .max(cols);
     let natural: usize = widths.iter().sum();
     if natural > budget {
@@ -3110,7 +3319,7 @@ fn render_table(
     }
 
     let format_row = |cells: &[String]| -> String {
-        let mut line = String::from("  ");
+        let mut line = String::new();
         for (col, width) in widths.iter().enumerate() {
             if col > 0 {
                 line.push_str("  ");
@@ -3123,13 +3332,12 @@ fn render_table(
     let header_style = context.app.dialog.theme.accent();
     if line_y < area.bottom() {
         buffer.set_style(Rect::new(area.x, line_y, area.width, 1), header_style);
-        buffer.set_stringn(
-            area.x,
-            line_y,
-            &format_row(headers),
-            area.width as usize,
-            header_style,
-        );
+        let header = if interactive {
+            format!("{}{}", " ".repeat(marker_width), format_row(headers))
+        } else {
+            format_row(headers)
+        };
+        buffer.set_stringn(area.x, line_y, &header, area.width as usize, header_style);
         line_y = line_y.saturating_add(1);
     }
     let visible = window.min(total);
@@ -3145,13 +3353,19 @@ fn render_table(
             break;
         }
         let index = original(display);
-        let marker = if index == current {
+        let marker = if !interactive {
+            ""
+        } else if index == current {
             &context.app.dialog.symbols.select_selected
         } else {
             &context.app.dialog.symbols.select_unselected
         };
-        let line = format!("{marker} {}", format_row(&rows[index].cells));
-        let line_style = if focused && index == current {
+        let line = if interactive {
+            format!("{marker} {}", format_row(&rows[index].cells))
+        } else {
+            format_row(&rows[index].cells)
+        };
+        let line_style = if interactive && focused && index == current {
             context.app.dialog.theme.focus()
         } else if index == current {
             context.app.dialog.theme.accent()
@@ -3159,13 +3373,15 @@ fn render_table(
             base
         };
         let line_area = Rect::new(area.x, line_y, area.width, 1);
-        context.mouse_regions.push(MouseRegion {
-            area: line_area,
-            target: MouseTarget::ChoiceOption {
-                id: id.to_owned(),
-                index,
-            },
-        });
+        if interactive {
+            context.mouse_regions.push(MouseRegion {
+                area: line_area,
+                target: MouseTarget::ChoiceOption {
+                    id: id.to_owned(),
+                    index,
+                },
+            });
+        }
         buffer.set_style(line_area, line_style);
         buffer.set_stringn(
             line_area.x,

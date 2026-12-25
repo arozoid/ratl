@@ -1,5 +1,23 @@
 # Releases
 
+`$ ratl v1.1.0`
+
+this release expands `.ratml` with compact date controls, code blocks, static tables, and a static api reference.
+
+features:
+- `<date>` opens its calendar from a compact dropdown field
+- new `<code>` element wraps and scrolls text, colors punctuation with the muted theme color, and optionally copies to the clipboard
+- code elements nested in buttons provide styled button labels
+- tables support interactive row selection or static, noninteractive display
+- `ratl --schema` and `README.md` use a lowercase data and api reference format
+
+fixes:
+- table column widths account for selection markers and spacing consistently
+- queueing an rparted operation no longer opens a duplicate layout preview
+- queued partition deletion resolves the target after earlier operations in the queue
+
+https://github.com/arozoid/ratl/compare/v1.0.0...v1.1.0
+
 `$ ratl v1.0.0`
 
 this release replaces the YAML dialog format with `.ratml`, an XML-based format for terminal layouts, controls, appearance, and actions.

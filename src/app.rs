@@ -135,6 +135,8 @@ pub enum MouseTarget {
         month: i32,
         day: i32,
     },
+    DateField(String),
+    CodeCopy(String),
     ScrollBox(String),
 }
 
@@ -192,6 +194,7 @@ pub struct App {
     pub menu: Option<OpenMenu>,
     pub validation_error: Option<String>,
     pub container_scroll: HashMap<String, u16>,
+    pub open_date: Option<String>,
 }
 
 impl App {
@@ -258,6 +261,7 @@ impl App {
             menu: None,
             validation_error: None,
             container_scroll: HashMap::new(),
+            open_date: None,
         })
     }
 
@@ -472,6 +476,9 @@ impl App {
 
         match key.code {
             KeyCode::Esc => {
+                if self.open_date.take().is_some() {
+                    return KeyAction::Continue;
+                }
                 return KeyAction::Finish(self.finish(OutcomeAction::Cancel, None));
             }
             KeyCode::Tab => {
@@ -483,6 +490,22 @@ impl App {
                 return KeyAction::Continue;
             }
             KeyCode::Enter => {
+                if let Some(id) = self.focused_control().map(str::to_owned)
+                    && matches!(
+                        self.state(&id),
+                        Some(ControlState::Text {
+                            kind: TextKind::Date,
+                            ..
+                        })
+                    )
+                {
+                    self.open_date = if self.open_date.as_deref() == Some(&id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                    return KeyAction::Continue;
+                }
                 if matches!(
                     self.focused_control().and_then(|id| self.state(id)),
                     Some(ControlState::Text {
@@ -702,6 +725,28 @@ impl App {
                     *value = format!("{year:04}-{month:02}-{day:02}");
                     *cursor = value.chars().count();
                 }
+                self.open_date = None;
+                KeyAction::Continue
+            }
+            MouseTarget::DateField(id) => {
+                if self.control_enabled(&id) {
+                    if let Some(position) = self
+                        .focusables
+                        .iter()
+                        .position(|target| *target == FocusTarget::Control(id.clone()))
+                    {
+                        self.focus = position;
+                    }
+                    self.open_date = if self.open_date.as_deref() == Some(&id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                }
+                KeyAction::Continue
+            }
+            MouseTarget::CodeCopy(text) => {
+                copy_to_clipboard(&text);
                 KeyAction::Continue
             }
             MouseTarget::ScrollBox(_) => KeyAction::Continue,
@@ -863,6 +908,8 @@ impl App {
                 MouseTarget::Button(_)
                 | MouseTarget::MenuItem { .. }
                 | MouseTarget::DateDay { .. }
+                | MouseTarget::DateField(_)
+                | MouseTarget::CodeCopy(_)
                 | MouseTarget::ScrollBox(_)
                 | MouseTarget::GraphItem { .. } => None,
             })
@@ -1344,6 +1391,7 @@ impl App {
         self.last_slider_click = None;
         self.menu = None;
         self.container_scroll.clear();
+        self.open_date = None;
     }
 
     fn find_control_element<'a>(elements: &'a [Element], id: &str) -> Option<&'a Element> {
@@ -2114,6 +2162,31 @@ fn valid_hex_color(value: &str) -> bool {
     (hex.len() == 6 || hex.len() == 3) && hex.chars().all(|character| character.is_ascii_hexdigit())
 }
 
+fn copy_to_clipboard(text: &str) {
+    use std::io::Write;
+    for (program, args) in [
+        ("wl-copy", &[][..]),
+        ("xclip", &["-selection", "clipboard"][..]),
+        ("xsel", &["--clipboard", "--input"][..]),
+        ("pbcopy", &[][..]),
+    ] {
+        let Ok(mut child) = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let _ = child.wait();
+        return;
+    }
+}
+
 struct TextEdit<'a> {
     value: &'a mut String,
     cursor: &'a mut usize,
@@ -2272,6 +2345,7 @@ fn collect_radios(
         }
         | Element::Table {
             id,
+            interactive: true,
             navigation: option_navigation,
             ..
         } = element
@@ -2430,6 +2504,7 @@ fn collect_state(
             }
             Element::Table {
                 id,
+                interactive: true,
                 selected,
                 default,
                 ..

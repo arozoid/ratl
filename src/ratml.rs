@@ -155,6 +155,8 @@ fn scalar(key: &str, value: &str) -> Value {
         "password",
         "readonly",
         "required",
+        "copy",
+        "interactive",
         "wrap",
         "exit_on_enter",
         "start_unselected",
@@ -239,6 +241,15 @@ fn parse_named_values(node: &Node, child_name: &str) -> Result<Value> {
 
 fn parse_button(node: &Node) -> Result<Value> {
     let mut object = attrs_to_value(&node.attrs);
+    if let Some(code) = node.children.iter().find(|child| child.name == "code") {
+        let parsed = parse_element(code)?;
+        if let Some(text) = parsed.get("text") {
+            object.insert("label".into(), text.clone());
+        }
+        if let Some(style) = parsed.get("style") {
+            object.insert("label_style".into(), style.clone());
+        }
+    }
     if !node.text.trim().is_empty() {
         object.insert("label".into(), Value::String(compact_text(&node.text)));
     }
@@ -359,6 +370,10 @@ fn parse_element(node: &Node) -> Result<Value> {
     }
 
     match node.name.as_str() {
+        "code" => {
+            let text = node.text.trim_matches('\n').trim_matches('\r');
+            object.insert("text".into(), Value::String(text.to_owned()));
+        }
         "label" => {
             if !node.text.trim().is_empty() {
                 object.insert("text".into(), Value::String(compact_text(&node.text)));
@@ -520,12 +535,20 @@ fn parse_spec(node: &Node) -> Result<Value> {
 }
 
 fn parse_table_children(node: &Node, object: &mut Map<String, Value>) -> Result<()> {
-    let headers: Vec<Value> = node
+    let mut headers: Vec<Value> = node
         .children
         .iter()
         .filter(|child| child.name == "header")
         .map(|child| Value::String(compact_text(&child.text)))
         .collect();
+    if headers.is_empty()
+        && let Some(Value::String(attribute)) = object.get("headers")
+    {
+        headers = attribute
+            .split('|')
+            .map(|header| Value::String(header.trim().to_owned()))
+            .collect();
+    }
     if !headers.is_empty() {
         object.insert("headers".into(), Value::Array(headers));
     }
