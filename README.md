@@ -63,7 +63,7 @@ Set colors inside `<theme>` with `<color name="..." value="..."/>`. Set control 
 ### Layout and visuals
 
 - Text: `<label>`, `<separator/>`, `<spacer height="1" flex="1"/>`.
-- Containers: `<box>`, `<row>`, `<column>`, and `<grid>`. Box attributes include `title`, `direction`, `border`, `padding`, and `gap`. Grid accepts `columns`, `column-gap`, `row-gap`, and `row-height`.
+- Containers: `<box>`, `<row>`, `<column>`, and `<grid>`. Box attributes include `title`, `direction`, `border`, `padding`, `gap`, `width`, `height`, `flex`, `overflow`, and `visibility`. Rows support `wrap`; rows and columns support `align` and `justify`. A box with `overflow="scroll"` and an `id` gets its own wheel and Page Up/Page Down scrolling.
 - Images: `<image path="..." height="12" width="80%" fit="contain"/>`. Paths are relative to the `.ratml` file; `~/` and `$HOME/` are expanded.
 - Graphs: `<shape-graph>`, `<bar-graph>`, and `<line-graph>`, containing `<item>`, `<bar>`, or `<series>` elements. Graphs support labels, colors, proportions, coordinates, axes, and clickable shape values.
 - Tables: `<table>` contains `<header>` and `<row value="...">` elements; each row contains `<cell>` entries. Set `align`, `height`, `border`, and `borders`. Use `padding-left`, `padding-right`, `padding-top`, `padding-bottom`, and matching `margin-*` attributes for per-side table spacing.
@@ -84,15 +84,57 @@ Interactive controls need unique IDs. Their values are returned in the JSON `val
 </select>
 
 <slider id="volume" label="Volume" min="0" max="100" step="5" value="60"/>
+<number id="port" label="Port" min="1" max="65535" step="1" value="8080"/>
+<password id="secret" label="Password" required="true" min-length="8"/>
+<textarea id="notes" label="Notes" rows="5" placeholder="Write a note"/>
+<file id="config" label="Config file"/>
+<date id="start" label="Start date" value="2026-12-25"/>
+<time id="wake" label="Wake time" value="07:30"/>
+<color id="accent" label="Accent color" value="#82AAFF"/>
+<switch id="quiet" label="Quiet mode" checked="true"/>
+<progress label="Download" value="45" max="100"/>
 ```
 
 `radio` and `select` support `selected` and `navigation`. Radio also supports `activation`, `start-unselected`, and `exit-on-enter`. Text controls support `placeholder`, `password`, `max-length`, `min-length`, `pattern`, `description`, `tooltip`, and `help`. `.ratml` also accepts `<password>`, `<textarea>`, `<file>`, `<date>`, `<time>`, and `<color>` input elements. `<number>` returns an integer, `<progress>` displays progress, and `<switch>` is a compact checkbox.
 
+Validation runs when a submit action is chosen. `required`, `min-length`, `max-length`, and `pattern` apply to text-like controls; `min`, `max`, and `step` constrain numbers. Patterns use Rust regular-expression syntax. Failed submissions show the first error and focus the field that needs attention.
+
+`readonly="true"` prevents edits while keeping the value in the result. `disabled="true"` prevents edits and skips validation. `description` and `help` render below controls; `tooltip` appears while a supported control has focus.
+
+`visible-when`, `enabled-when`, and `required-when` accept a control ID, a negated ID such as `!advanced`, or an equality such as `mode=manual`. A false `visible-when` collapses a control or fieldset, and `enabled-when` prevents edits while its condition is false.
+
+```xml
+<checkbox id="advanced" label="Advanced settings"/>
+<fieldset title="Advanced" visible-when="advanced">
+    <text id="config-path" label="Configuration path" required-when="advanced"/>
+    <checkbox id="debug" label="Enable debugging" enabled-when="advanced"/>
+</fieldset>
+```
+
 The initial `value` is used when a control has no explicit `default`. Reset returns controls to their declared default, falling back to the initial value. Text-like controls return JSON strings, numbers return JSON numbers, checkbox and switch controls return booleans, and choices return the selected option's string value. Missing optional values use their declared initial value; empty text inputs return an empty string.
+
+Tables return the selected row's `value`, or `null` when there are no rows. Progress indicators are display-only and are not included in the result.
+
+The result wraps those values with the action and selected button:
+
+```json
+{
+  "action": "submit",
+  "button": "Save",
+  "values": {
+    "name": "Ada Lovelace",
+    "notifications": true,
+    "volume": 60,
+    "mode": "normal"
+  }
+}
+```
+
+Controls without an explicit value start at their type's initial value: empty string for text, false for booleans, the first selected option for choices, and the declared minimum (or zero) for numbers and sliders. Setting `default` changes what reset restores without changing the initial value.
 
 ### Buttons and menus
 
-`<buttons>` contains `<button>` elements. Button text supplies its label; set `id`, `action`, and `kind` as attributes. Actions are `submit`, `cancel`, `reset`, `reset:<id>`, `reset_box:<id>`, and `focus:<id>`.
+`<buttons>` contains `<button>` elements. Button text supplies its label; set `id`, `action`, and `kind` as attributes. Actions are `submit`, `cancel`, `reset`, `reset:<id>`, `reset_box:<id>`, `focus:<id>`, `focus-next`, `focus-previous`, `submit:<fieldset-id>`, and `toggle:<checkbox-id>`.
 
 ```xml
 <buttons>

@@ -13,7 +13,7 @@
             </radio>
         </box>
         <box title="Appearance" padding="1" gap="1">
-            <label dim="true">Make it look nice with a compact RatML file.</label>
+            <label dim="true">Make it look nice with a compact .ratml file.</label>
             <grid columns="2" column-gap="2" row-gap="1">
                 <select id="theme-choice" label="Theme preset" selected="1">
                     <option>forest</option>

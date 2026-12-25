@@ -138,7 +138,7 @@ fn load_dialog(cli: &Cli) -> Result<Dialog> {
         let mut buffer = String::new();
         io::stdin()
             .read_to_string(&mut buffer)
-            .context("failed to read RatML dialog from stdin")?;
+            .context("failed to read .ratml dialog from stdin")?;
         let mut dialog = parse_dialog(&buffer)?;
         dialog.base_dir = std::env::current_dir().ok();
         return Ok(dialog);
@@ -175,7 +175,7 @@ fn read_dialog_file(path: &Path) -> Result<String> {
         let mut buffer = String::new();
         io::stdin()
             .read_to_string(&mut buffer)
-            .context("failed to read RatML dialog from stdin")?;
+            .context("failed to read .ratml dialog from stdin")?;
         return Ok(buffer);
     }
     std::fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))

@@ -44,8 +44,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .saturating_sub(frame_width)
         .saturating_sub(padding.saturating_mul(2))
         .max(1);
+    let visible_children = visible_elements(&app.dialog.children, app, content_width);
     let natural_height = children_height(
-        &app.dialog.children,
+        &visible_children,
         content_width,
         Direction::Column,
         app.dialog.gap,
@@ -127,7 +128,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     };
     render_children(
         &mut context,
-        &app.dialog.children,
+        &visible_children,
         Rect::new(0, 0, content_width, buffer_height),
         Direction::Column,
         app.dialog.gap,
@@ -137,6 +138,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let focus_rect = focused_control
         .as_deref()
         .and_then(|id| context.focus_rects.get(id).copied());
+    let replacement_focus = if focused_control
+        .as_deref()
+        .is_some_and(|id| !context.focus_rects.contains_key(id))
+    {
+        app.focusables.iter().position(|target| match target {
+            crate::app::FocusTarget::Control(id) => {
+                context.focus_rects.contains_key(id)
+                    && context.app.control_visible(id)
+                    && context.app.control_enabled(id)
+            }
+            crate::app::FocusTarget::Button(_) => true,
+        })
+    } else {
+        None
+    };
     let scroll = if app.manual_scroll {
         app.scroll
     } else {
@@ -155,6 +171,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let visible_options = std::mem::take(&mut context.visible_options);
     let mut mouse_regions = std::mem::take(&mut context.mouse_regions);
     drop(context);
+    if let Some(position) = replacement_focus {
+        app.focus = position;
+    }
     app.visible_options = visible_options;
     app.scroll = scroll.min(max_scroll);
     mouse_regions = mouse_regions
@@ -192,6 +211,28 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
     }
 
+    if let Some(error) = &app.validation_error {
+        if content_area.height > 0 {
+            let row = Rect::new(
+                content_area.x,
+                content_area.bottom().saturating_sub(1),
+                content_area.width,
+                1,
+            );
+            let style = Style::default()
+                .fg(theme.error.0)
+                .add_modifier(Modifier::BOLD);
+            frame.buffer_mut().set_style(row, style);
+            frame.buffer_mut().set_stringn(
+                row.x,
+                row.y,
+                format!("! {error}"),
+                row.width as usize,
+                style,
+            );
+        }
+    }
+
     if !app.dialog.buttons.is_empty() {
         let frame_area = frame.area();
         draw_buttons(
@@ -204,6 +245,124 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         );
     }
     app.mouse_regions = mouse_regions;
+}
+
+fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element> {
+    let mut result = Vec::new();
+    for element in elements {
+        match element {
+            Element::Box {
+                meta,
+                visibility,
+                children,
+                ..
+            } => {
+                let condition_visible = meta
+                    .visible_when
+                    .as_deref()
+                    .is_none_or(|condition| app.condition_matches(condition));
+                if *visibility == crate::model::Visibility::Collapsed
+                    || (!condition_visible && *visibility != crate::model::Visibility::Hidden)
+                {
+                    continue;
+                }
+                if *visibility == crate::model::Visibility::Hidden || !condition_visible {
+                    result.push(Element::Spacer {
+                        height: element_height(element, width),
+                        width: None,
+                        flex: 0,
+                    });
+                    continue;
+                }
+                let mut cloned = element.clone();
+                if let Element::Box {
+                    children: cloned_children,
+                    ..
+                } = &mut cloned
+                {
+                    *cloned_children = visible_elements(children, app, width);
+                }
+                result.push(cloned);
+            }
+            Element::Row { children, .. }
+            | Element::Column { children, .. }
+            | Element::Grid { children, .. } => {
+                let mut cloned = element.clone();
+                match &mut cloned {
+                    Element::Row {
+                        children: cloned_children,
+                        ..
+                    }
+                    | Element::Column {
+                        children: cloned_children,
+                        ..
+                    }
+                    | Element::Grid {
+                        children: cloned_children,
+                        ..
+                    } => *cloned_children = visible_elements(children, app, width),
+                    _ => unreachable!(),
+                }
+                result.push(cloned);
+            }
+            Element::Text { meta, .. }
+            | Element::Checkbox { meta, .. }
+            | Element::Radio { meta, .. }
+            | Element::Select { meta, .. }
+            | Element::Table { meta, .. }
+            | Element::Slider { meta, .. } => {
+                if meta
+                    .visible_when
+                    .as_deref()
+                    .is_none_or(|condition| app.condition_matches(condition))
+                {
+                    result.push(element.clone());
+                }
+            }
+            Element::Number { visible_when, .. } => {
+                if visible_when
+                    .as_deref()
+                    .is_none_or(|condition| app.condition_matches(condition))
+                {
+                    result.push(element.clone());
+                }
+            }
+            _ => result.push(element.clone()),
+        }
+    }
+    result
+}
+
+fn parse_date(value: &str) -> Option<(i32, i32, i32)> {
+    let mut parts = value.split('-');
+    let year = parts.next()?.parse().ok()?;
+    let month = parts.next()?.parse().ok()?;
+    let day = parts.next()?.parse().ok()?;
+    (parts.next().is_none()
+        && (1..=12).contains(&month)
+        && (1..=crate::app::days_in_month(year, month)).contains(&day))
+    .then_some((year, month, day))
+}
+
+fn parse_hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
+    let hex = value.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    Some((
+        u8::from_str_radix(&hex[0..2], 16).ok()?,
+        u8::from_str_radix(&hex[2..4], 16).ok()?,
+        u8::from_str_radix(&hex[4..6], 16).ok()?,
+    ))
+}
+
+fn weekday_sunday0(year: i32, month: i32, day: i32) -> u8 {
+    let mut year = year;
+    let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    if month < 3 {
+        year -= 1;
+    }
+    ((year + year / 4 - year / 100 + year / 400 + offsets[(month - 1) as usize] + day) % 7) as u8
 }
 
 fn dialog_width(app: &App, terminal_width: u16) -> u16 {
@@ -246,11 +405,13 @@ fn filter_search_element(
             label,
             options,
             selected,
+            default,
             navigation,
             activation,
             exit_on_enter,
             start_unselected,
             style,
+            meta,
         } => {
             let kept: Vec<usize> = options
                 .iter()
@@ -273,11 +434,13 @@ fn filter_search_element(
                 label: label.clone(),
                 options: filtered,
                 selected,
+                default: *default,
                 navigation: *navigation,
                 activation: *activation,
                 exit_on_enter: *exit_on_enter,
                 start_unselected: *start_unselected,
                 style: style.clone(),
+                meta: meta.clone(),
             })
         }
         Element::Select {
@@ -285,8 +448,10 @@ fn filter_search_element(
             label,
             options,
             selected,
+            default,
             navigation,
             style,
+            meta,
         } => {
             let kept: Vec<usize> = options
                 .iter()
@@ -309,8 +474,10 @@ fn filter_search_element(
                 label: label.clone(),
                 options: filtered,
                 selected,
+                default: *default,
                 navigation: *navigation,
                 style: style.clone(),
+                meta: meta.clone(),
             })
         }
         Element::Table {
@@ -319,6 +486,7 @@ fn filter_search_element(
             headers,
             rows,
             selected,
+            default,
             height,
             align,
             navigation,
@@ -327,6 +495,7 @@ fn filter_search_element(
             margin,
             padding,
             style,
+            meta,
         } => {
             let kept: Vec<usize> = rows
                 .iter()
@@ -359,6 +528,7 @@ fn filter_search_element(
                 headers: headers.clone(),
                 rows: filtered,
                 selected,
+                default: *default,
                 height: *height,
                 align: align.clone(),
                 navigation: *navigation,
@@ -367,6 +537,7 @@ fn filter_search_element(
                 margin: *margin,
                 padding: *padding,
                 style: style.clone(),
+                meta: meta.clone(),
             })
         }
         Element::Box {
@@ -376,6 +547,7 @@ fn filter_search_element(
             direction,
             border,
             width,
+            flex,
             padding,
             gap,
             style,
@@ -396,6 +568,7 @@ fn filter_search_element(
                 direction: *direction,
                 border: *border,
                 width: *width,
+                flex: *flex,
                 padding: *padding,
                 gap: *gap,
                 style: style.clone(),
@@ -701,6 +874,84 @@ fn render_children(
     }
 }
 
+fn render_scroll_children(
+    context: &mut RenderContext<'_>,
+    id: &str,
+    children: &[Element],
+    area: Rect,
+    direction: Direction,
+    gap: u16,
+    buffer: &mut Buffer,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let natural_height = children_height(children, area.width, direction, gap).max(area.height);
+    let max_scroll = natural_height.saturating_sub(area.height);
+    let offset = context
+        .app
+        .container_scroll
+        .get(id)
+        .copied()
+        .unwrap_or(0)
+        .min(max_scroll);
+    let mut local = Buffer::empty(Rect::new(0, 0, area.width, natural_height));
+    local.set_style(local.area, context.app.dialog.theme.base());
+    let region_start = context.mouse_regions.len();
+    let focus_before: std::collections::HashSet<String> =
+        context.focus_rects.keys().cloned().collect();
+    render_children(context, children, local.area, direction, gap, &mut local);
+    for row in 0..area.height {
+        let source_y = row.saturating_add(offset);
+        if source_y >= local.area.height {
+            break;
+        }
+        for column in 0..area.width {
+            buffer[(area.x + column, area.y + row)] = local[(column, source_y)].clone();
+        }
+    }
+    let mut mapped = Vec::new();
+    for mut region in context.mouse_regions.drain(region_start..) {
+        let y = i32::from(area.y) + i32::from(region.area.y) - i32::from(offset);
+        let top = y.max(i32::from(area.y));
+        let bottom = (y + i32::from(region.area.height)).min(i32::from(area.bottom()));
+        let x = i32::from(area.x) + i32::from(region.area.x);
+        let left = x.max(i32::from(area.x));
+        let right = (x + i32::from(region.area.width)).min(i32::from(area.right()));
+        if top < bottom && left < right {
+            region.area = Rect::new(
+                left as u16,
+                top as u16,
+                (right - left) as u16,
+                (bottom - top) as u16,
+            );
+            mapped.push(region);
+        }
+    }
+    context.mouse_regions.extend(mapped);
+    for (id, rect) in context.focus_rects.iter_mut() {
+        if focus_before.contains(id) {
+            continue;
+        }
+        let y = i32::from(area.y) + i32::from(rect.y) - i32::from(offset);
+        let top = y.max(i32::from(area.y));
+        let bottom = (y + i32::from(rect.height)).min(i32::from(area.bottom()));
+        let x = i32::from(area.x) + i32::from(rect.x);
+        let left = x.max(i32::from(area.x));
+        let right = (x + i32::from(rect.width)).min(i32::from(area.right()));
+        if top < bottom && left < right {
+            *rect = Rect::new(
+                left as u16,
+                top as u16,
+                (right - left) as u16,
+                (bottom - top) as u16,
+            );
+        } else {
+            *rect = Rect::default();
+        }
+    }
+}
+
 fn render_element(
     context: &mut RenderContext<'_>,
     element: &Element,
@@ -828,6 +1079,7 @@ fn render_element(
             border,
             padding,
             gap,
+            overflow,
             style,
             children,
             ..
@@ -863,7 +1115,17 @@ fn render_element(
                 vertical: *padding,
             });
             if *search == SearchMode::None {
-                render_children(context, children, inner, *direction, *gap, buffer);
+                if *overflow == crate::model::Overflow::Scroll
+                    && let Some(id) = id
+                {
+                    context.mouse_regions.push(MouseRegion {
+                        area: inner,
+                        target: MouseTarget::ScrollBox(id.clone()),
+                    });
+                    render_scroll_children(context, id, children, inner, *direction, *gap, buffer);
+                } else {
+                    render_children(context, children, inner, *direction, *gap, buffer);
+                }
             } else if let Some(id) = id {
                 let search_id = format!("__ratl_search_{id}");
                 let search_area = Rect::new(inner.x, inner.y, inner.width, 1.min(inner.height));
@@ -906,10 +1168,14 @@ fn render_element(
             gap,
             justify,
             align,
-            wrap: _,
+            wrap,
             children,
         } => {
-            render_row(context, children, area, *gap, *justify, *align, buffer);
+            if *wrap {
+                render_wrapped_row(context, children, area, *gap, *justify, *align, buffer);
+            } else {
+                render_row(context, children, area, *gap, *justify, *align, buffer);
+            }
         }
         Element::Column {
             gap,
@@ -938,7 +1204,12 @@ fn render_element(
             );
         }
         Element::Checkbox {
-            id, label, style, ..
+            id,
+            label,
+            compact,
+            style,
+            meta,
+            ..
         } => {
             context.focus_rects.insert(id.clone(), area);
             context.mouse_regions.push(MouseRegion {
@@ -946,18 +1217,41 @@ fn render_element(
                 target: MouseTarget::Control(id.clone()),
             });
             let checked = matches!(context.app.state(id), Some(ControlState::Bool(true)));
-            let marker = if checked {
+            let marker = if *compact {
+                if checked { "[ on ]" } else { "[ off ]" }
+            } else if checked {
                 &context.app.dialog.symbols.checkbox_checked
             } else {
                 &context.app.dialog.symbols.checkbox_unchecked
             };
             let line = format!("{marker} {label}");
             let mut style = style.apply(context.app.dialog.theme.label());
-            if context.focused_control == Some(id.as_str()) {
+            if !context.app.control_enabled(id) {
+                style = context.app.dialog.theme.muted();
+            } else if context.focused_control == Some(id.as_str()) {
                 style = context.app.dialog.theme.focus();
             }
             buffer.set_style(area, style);
             buffer.set_stringn(area.x, area.y, line, area.width as usize, style);
+            if let Some(description) = meta
+                .description
+                .as_deref()
+                .or(meta.help.as_deref())
+                .or_else(|| {
+                    (context.focused_control == Some(id.as_str()))
+                        .then_some(meta.tooltip.as_deref())
+                        .flatten()
+                })
+                && area.height > 1
+            {
+                buffer.set_stringn(
+                    area.x,
+                    area.y.saturating_add(1),
+                    description,
+                    area.width as usize,
+                    context.app.dialog.theme.muted(),
+                );
+            }
         }
         Element::Radio {
             id,
@@ -1050,6 +1344,7 @@ fn render_element(
             placeholder,
             password,
             kind,
+            rows,
             style,
             meta,
             ..
@@ -1068,13 +1363,20 @@ fn render_element(
             if input_y >= area.bottom() {
                 return;
             }
-            let input_area = Rect::new(area.x, input_y, area.width, 1);
+            let input_height = match kind {
+                TextKind::Textarea => (*rows).min(area.bottom().saturating_sub(input_y)),
+                TextKind::Date => 8.min(area.bottom().saturating_sub(input_y)),
+                _ => 1,
+            };
+            let input_area = Rect::new(area.x, input_y, area.width, input_height);
             context.mouse_regions.push(MouseRegion {
                 area: input_area,
                 target: MouseTarget::Control(id.clone()),
             });
             let mut input_style = style.apply(context.app.dialog.theme.input());
-            if focused {
+            if !context.app.control_enabled(id) {
+                input_style = context.app.dialog.theme.muted();
+            } else if focused {
                 input_style = context.app.dialog.theme.focus();
             }
             buffer.set_style(input_area, input_style);
@@ -1083,6 +1385,222 @@ fn render_element(
                 Some(ControlState::Text { value, cursor, .. }) => (value.as_str(), *cursor),
                 _ => ("", 0),
             };
+            if *kind == TextKind::Date {
+                let (year, month, selected) = parse_date(value).unwrap_or((2024, 1, 1));
+                let month_name = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ][(month - 1).clamp(0, 11) as usize];
+                buffer.set_stringn(
+                    input_area.x,
+                    input_area.y,
+                    format!("{month_name} {year}"),
+                    input_area.width as usize,
+                    input_style,
+                );
+                let weekdays = "Su Mo Tu We Th Fr Sa";
+                if input_area.height > 1 {
+                    buffer.set_stringn(
+                        input_area.x,
+                        input_area.y + 1,
+                        weekdays,
+                        input_area.width as usize,
+                        context.app.dialog.theme.muted(),
+                    );
+                }
+                let first = weekday_sunday0(year, month, 1) as usize;
+                let day_count = crate::app::days_in_month(year, month) as usize;
+                let cell_width = (input_area.width / 7).max(1);
+                for day in 1..=day_count {
+                    let index = first + day - 1;
+                    let row = 2 + index / 7;
+                    if row >= input_area.height as usize {
+                        break;
+                    }
+                    let column = index % 7;
+                    let x = input_area
+                        .x
+                        .saturating_add((column as u16).saturating_mul(cell_width));
+                    let cell = Rect::new(
+                        x,
+                        input_area.y.saturating_add(row as u16),
+                        cell_width.min(input_area.right().saturating_sub(x)),
+                        1,
+                    );
+                    let selected_day = selected == day as i32;
+                    let cell_style = if selected_day && focused {
+                        context.app.dialog.theme.focus()
+                    } else if selected_day {
+                        context.app.dialog.theme.accent()
+                    } else {
+                        input_style
+                    };
+                    buffer.set_stringn(
+                        cell.x,
+                        cell.y,
+                        format!("{day:>2}"),
+                        cell.width as usize,
+                        cell_style,
+                    );
+                    context.mouse_regions.push(MouseRegion {
+                        area: cell,
+                        target: MouseTarget::DateDay {
+                            id: id.clone(),
+                            year,
+                            month,
+                            day: day as i32,
+                        },
+                    });
+                }
+                if let Some(description) = meta.description.as_deref().or(meta.help.as_deref()) {
+                    let y = input_area.bottom();
+                    if y < area.bottom() {
+                        buffer.set_stringn(
+                            area.x,
+                            y,
+                            description,
+                            area.width as usize,
+                            context.app.dialog.theme.muted(),
+                        );
+                    }
+                }
+                return;
+            }
+            if *kind == TextKind::Time {
+                let parts: Vec<&str> = value.split(':').collect();
+                let hour = parts.first().copied().unwrap_or("00");
+                let minute = parts.get(1).copied().unwrap_or("00");
+                let second = parts.get(2).copied().unwrap_or("00");
+                let time_parts = if parts.len() > 2 {
+                    vec![hour, minute, second]
+                } else {
+                    vec![hour, minute]
+                };
+                let mut x = input_area.x;
+                for (index, part) in time_parts.iter().enumerate() {
+                    if index > 0 {
+                        buffer.set_stringn(
+                            x,
+                            input_area.y,
+                            " : ",
+                            3,
+                            context.app.dialog.theme.muted(),
+                        );
+                        x = x.saturating_add(3);
+                    }
+                    let segment_style = if focused && cursor / 3 == index {
+                        context.app.dialog.theme.focus()
+                    } else {
+                        input_style
+                    };
+                    let segment = format!("[{part:0>2}]");
+                    buffer.set_stringn(x, input_area.y, segment, 4, segment_style);
+                    x = x.saturating_add(4);
+                }
+                if let Some(description) = meta
+                    .description
+                    .as_deref()
+                    .or(meta.help.as_deref())
+                    .or_else(|| focused.then_some(meta.tooltip.as_deref()).flatten())
+                {
+                    let y = input_area.bottom();
+                    if y < area.bottom() {
+                        buffer.set_stringn(
+                            area.x,
+                            y,
+                            description,
+                            area.width as usize,
+                            context.app.dialog.theme.muted(),
+                        );
+                    }
+                }
+                return;
+            }
+            if *kind == TextKind::Textarea {
+                if value.is_empty() && !focused {
+                    if let Some(placeholder) = placeholder {
+                        buffer.set_stringn(
+                            input_area.x,
+                            input_area.y,
+                            placeholder,
+                            input_area.width as usize,
+                            context.app.dialog.theme.muted(),
+                        );
+                    }
+                } else {
+                    let mut cursor_line = 0usize;
+                    let mut cursor_column = 0usize;
+                    for character in value.chars().take(cursor) {
+                        if character == '\n' {
+                            cursor_line += 1;
+                            cursor_column = 0;
+                        } else {
+                            cursor_column += 1;
+                        }
+                    }
+                    for (line_index, line) in
+                        value.lines().enumerate().take(input_area.height as usize)
+                    {
+                        let y = input_area.y.saturating_add(line_index as u16);
+                        buffer.set_stringn(
+                            input_area.x,
+                            y,
+                            line,
+                            input_area.width as usize,
+                            input_style,
+                        );
+                    }
+                    if focused && cursor_line < input_area.height as usize && input_area.width > 0 {
+                        let symbol = context
+                            .app
+                            .dialog
+                            .symbols
+                            .text_cursor
+                            .chars()
+                            .next()
+                            .unwrap_or('▏');
+                        let x =
+                            input_area.x.saturating_add(
+                                cursor_column.min(input_area.width as usize - 1) as u16,
+                            );
+                        buffer.set_stringn(
+                            x,
+                            input_area.y.saturating_add(cursor_line as u16),
+                            symbol.to_string(),
+                            1,
+                            input_style,
+                        );
+                    }
+                }
+                let description = meta
+                    .description
+                    .as_deref()
+                    .or(meta.help.as_deref())
+                    .or_else(|| focused.then_some(meta.tooltip.as_deref()).flatten());
+                if let Some(description) = description {
+                    let y = input_area.bottom();
+                    if y < area.bottom() {
+                        buffer.set_stringn(
+                            area.x,
+                            y,
+                            description,
+                            area.width as usize,
+                            context.app.dialog.theme.muted(),
+                        );
+                    }
+                }
+                return;
+            }
             if value.is_empty() && !focused {
                 if let Some(placeholder) = placeholder {
                     let placeholder_style = context.app.dialog.theme.muted();
@@ -1103,7 +1621,10 @@ fn render_element(
                 value.chars().collect()
             };
             let cursor = cursor.min(chars.len());
-            let width = input_area.width as usize;
+            let width = input_area
+                .width
+                .saturating_sub(u16::from(*kind == TextKind::Color) * 2)
+                as usize;
             let start = if focused && cursor >= width {
                 cursor.saturating_add(1).saturating_sub(width)
             } else {
@@ -1129,8 +1650,29 @@ fn render_element(
                 input_area.width as usize,
                 input_style,
             );
+            if *kind == TextKind::Color && input_area.width >= 2 {
+                if let Some((red, green, blue)) = parse_hex_rgb(value) {
+                    let swatch =
+                        Rect::new(input_area.right().saturating_sub(2), input_area.y, 2, 1);
+                    buffer.set_style(
+                        swatch,
+                        Style::default()
+                            .fg(Color::Rgb(red, green, blue))
+                            .bg(Color::Rgb(red, green, blue)),
+                    );
+                    buffer.set_stringn(
+                        swatch.x,
+                        swatch.y,
+                        "██",
+                        2,
+                        Style::default()
+                            .fg(Color::Rgb(red, green, blue))
+                            .bg(Color::Rgb(red, green, blue)),
+                    );
+                }
+            }
 
-            if focused {
+            if focused && context.app.control_enabled(id) {
                 let before_cursor = cursor.saturating_sub(start);
                 let column = input_area
                     .x
@@ -1143,7 +1685,11 @@ fn render_element(
                         .add_modifier(Modifier::BOLD),
                 );
             }
-            if let Some(description) = meta.description.as_deref().or(meta.help.as_deref())
+            if let Some(description) = meta
+                .description
+                .as_deref()
+                .or(meta.help.as_deref())
+                .or_else(|| focused.then_some(meta.tooltip.as_deref()).flatten())
                 && area.height > 1
                 && input_area.y.saturating_add(1) < area.bottom()
             {
@@ -1329,6 +1875,8 @@ fn render_element(
             placeholder,
             style,
             description,
+            help,
+            tooltip,
             ..
         } => {
             context.focus_rects.insert(id.clone(), area);
@@ -1349,7 +1897,9 @@ fn render_element(
                 } else {
                     value.to_string()
                 };
-                let input_style = if focused {
+                let input_style = if !context.app.control_enabled(id) {
+                    context.app.dialog.theme.muted()
+                } else if focused {
                     context.app.dialog.theme.focus()
                 } else {
                     style.apply(context.app.dialog.theme.input())
@@ -1363,17 +1913,18 @@ fn render_element(
                 buffer.set_stringn(
                     input_area.x,
                     input_area.y,
-                    if value == 0 {
-                        placeholder.as_deref().unwrap_or(&line)
-                    } else {
-                        &line
-                    },
+                    line,
                     area.width as usize,
                     input_style,
                 );
                 y = y.saturating_add(1);
             }
-            if let Some(description) = description.as_deref().filter(|text| !text.is_empty())
+            if let Some(description) = description
+                .as_deref()
+                .or(help.as_deref())
+                .or_else(|| focused.then_some(tooltip.as_deref()).flatten())
+                .or_else(|| (value == 0).then_some(placeholder.as_deref()).flatten())
+                .filter(|text| !text.is_empty())
                 && y < area.bottom()
             {
                 buffer.set_stringn(
@@ -1783,6 +2334,84 @@ fn render_row(
     }
 }
 
+fn render_wrapped_row(
+    context: &mut RenderContext<'_>,
+    children: &[Element],
+    area: Rect,
+    gap: u16,
+    justify: Justify,
+    align: CrossAlign,
+    buffer: &mut Buffer,
+) {
+    let lines = wrapped_row_lines(children, area.width, gap);
+    let mut y = area.y;
+    for (start, widths, line_height) in lines {
+        if y >= area.bottom() {
+            break;
+        }
+        let total = widths.iter().copied().sum::<u16>()
+            + gap.saturating_mul(widths.len().saturating_sub(1) as u16);
+        let (mut x, gap_extra) =
+            justify_offsets(area.width.saturating_sub(total), widths.len(), justify);
+        x = area.x.saturating_add(x);
+        let actual_gap = gap.saturating_add(gap_extra);
+        for (child, child_width) in children[start..start + widths.len()].iter().zip(widths) {
+            let height = element_height(child, child_width).min(area.bottom().saturating_sub(y));
+            let (child_y, child_height) = cross_place(
+                y,
+                line_height.min(area.bottom().saturating_sub(y)),
+                height,
+                align,
+            );
+            render_element(
+                context,
+                child,
+                Rect::new(x, child_y, child_width, child_height),
+                buffer,
+            );
+            x = x.saturating_add(child_width).saturating_add(actual_gap);
+        }
+        y = y.saturating_add(line_height).saturating_add(gap);
+    }
+}
+
+fn wrapped_row_lines(children: &[Element], width: u16, gap: u16) -> Vec<(usize, Vec<u16>, u16)> {
+    let mut result = Vec::new();
+    let mut start = 0usize;
+    let mut widths = Vec::new();
+    let mut used = 0u16;
+    let mut height = 0u16;
+    for (index, child) in children.iter().enumerate() {
+        let desired = match child {
+            Element::Box {
+                width: Some(size), ..
+            }
+            | Element::Spacer {
+                width: Some(size), ..
+            } => size.resolve(width),
+            _ => (width / children.len().max(1) as u16).max(1),
+        }
+        .min(width.max(1));
+        let needed = desired.saturating_add(if widths.is_empty() { 0 } else { gap });
+        if !widths.is_empty() && used.saturating_add(needed) > width {
+            result.push((start, std::mem::take(&mut widths), height));
+            start = index;
+            used = 0;
+            height = 0;
+        }
+        if !widths.is_empty() {
+            used = used.saturating_add(gap);
+        }
+        used = used.saturating_add(desired);
+        widths.push(desired);
+        height = height.max(element_height(child, desired));
+    }
+    if !widths.is_empty() {
+        result.push((start, widths, height));
+    }
+    result
+}
+
 fn render_column(
     context: &mut RenderContext<'_>,
     children: &[Element],
@@ -1802,6 +2431,9 @@ fn render_column(
     let flex_total: u16 = children
         .iter()
         .map(|child| match child {
+            Element::Box {
+                flex, width: None, ..
+            } if *flex > 0 => *flex,
             Element::Spacer { flex, .. } => *flex,
             _ => 0,
         })
@@ -1820,13 +2452,22 @@ fn render_column(
     let mut flex_used: u16 = 0;
     let mut flex_seen: u16 = 0;
     for (i, (child, mut height)) in children.iter().zip(heights.iter().copied()).enumerate() {
-        if let Element::Spacer { flex, .. } = child {
-            if *flex > 0 && flex_total > 0 {
-                flex_seen = flex_seen.saturating_add(*flex);
+        let flex = match child {
+            Element::Box {
+                flex, width: None, ..
+            }
+            | Element::Spacer {
+                flex, width: None, ..
+            } => *flex,
+            _ => 0,
+        };
+        if flex > 0 {
+            if flex_total > 0 {
+                flex_seen = flex_seen.saturating_add(flex);
                 let share = if flex_seen == flex_total {
                     extra.saturating_sub(flex_used)
                 } else {
-                    ((u32::from(extra) * u32::from(*flex)) / u32::from(flex_total)) as u16
+                    ((u32::from(extra) * u32::from(flex)) / u32::from(flex_total)) as u16
                 };
                 flex_used = flex_used.saturating_add(share);
                 height = height.saturating_add(share);
@@ -2153,9 +2794,13 @@ fn element_height(element: &Element, width: u16) -> u16 {
             border,
             padding,
             gap,
+            height: fixed_height,
             children,
             ..
         } => {
+            if let Some(height) = fixed_height {
+                return *height;
+            }
             let border_height = if matches!(border, BorderStyle::None | BorderStyle::Left) {
                 0
             } else {
@@ -2181,8 +2826,26 @@ fn element_height(element: &Element, width: u16) -> u16 {
                 .saturating_add(border_height)
                 .saturating_add(padding.saturating_mul(2))
         }
-        Element::Row { gap, children, .. } => {
-            children_height(children, width, Direction::Row, *gap)
+        Element::Row {
+            gap,
+            wrap,
+            children,
+            ..
+        } => {
+            if *wrap {
+                wrapped_row_lines(children, width, *gap)
+                    .into_iter()
+                    .map(|(_, _, height)| height)
+                    .fold(0u16, |total, height| {
+                        if total == 0 {
+                            height
+                        } else {
+                            total.saturating_add(*gap).saturating_add(height)
+                        }
+                    })
+            } else {
+                children_height(children, width, Direction::Row, *gap)
+            }
         }
         Element::Column { gap, children, .. } => {
             children_height(children, width, Direction::Column, *gap)
@@ -2217,16 +2880,28 @@ fn element_height(element: &Element, width: u16) -> u16 {
             }
             total
         }
-        Element::Checkbox { .. } => 1,
+        Element::Checkbox { meta, .. } => 1_u16.saturating_add(u16::from(
+            meta.description.is_some() || meta.help.is_some() || meta.tooltip.is_some(),
+        )),
         Element::Radio { label, options, .. } => {
             u16::from(label.as_ref().is_some_and(|label| !label.is_empty()))
                 .saturating_add(options.len() as u16)
         }
-        Element::Text { label, meta, .. } => 1_u16
-            .saturating_add(u16::from(
-                label.as_ref().is_some_and(|label| !label.is_empty()),
-            ))
-            .saturating_add(u16::from(meta.description.is_some() || meta.help.is_some())),
+        Element::Text {
+            label,
+            meta,
+            kind,
+            rows,
+            ..
+        } => (match kind {
+            TextKind::Textarea => *rows,
+            TextKind::Date => 8,
+            _ => 1,
+        })
+        .saturating_add(u16::from(
+            label.as_ref().is_some_and(|label| !label.is_empty()),
+        ))
+        .saturating_add(u16::from(meta.description.is_some() || meta.help.is_some())),
         Element::Number {
             label, description, ..
         } => 1_u16
@@ -2541,6 +3216,9 @@ fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
             Element::Spacer {
                 flex, width: None, ..
             } if *flex > 0 => None,
+            Element::Box {
+                flex, width: None, ..
+            } if *flex > 0 => None,
             _ => None,
         })
         .collect();
@@ -2554,7 +3232,7 @@ fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
     for (child, w) in children.iter().zip(widths.iter()) {
         if w.is_none() {
             match child {
-                Element::Spacer { flex, .. } if *flex > 0 => {
+                Element::Spacer { flex, .. } | Element::Box { flex, .. } if *flex > 0 => {
                     flex_units = flex_units.saturating_add(*flex)
                 }
                 _ => {
@@ -2570,9 +3248,9 @@ fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
             Element::Box { width: Some(_), .. } | Element::Spacer { width: Some(_), .. }
         )
     });
-    let any_flex_spacer = children
-        .iter()
-        .any(|c| matches!(c, Element::Spacer { flex, .. } if *flex > 0));
+    let any_flex_spacer = children.iter().any(
+        |c| matches!(c, Element::Spacer { flex, .. } | Element::Box { flex, .. } if *flex > 0),
+    );
     if !any_explicit && !any_flex_spacer {
         // original equal split
         let mut widths: Vec<u16> = Vec::new();
@@ -2595,7 +3273,7 @@ fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
             continue;
         }
         let units = match child {
-            Element::Spacer { flex, .. } if *flex > 0 => *flex,
+            Element::Spacer { flex, .. } | Element::Box { flex, .. } if *flex > 0 => *flex,
             _ => 1,
         };
         seen = seen.saturating_add(units);
@@ -2832,9 +3510,14 @@ mod tests {
                 direction: Direction::Column,
                 border: BorderStyle::None,
                 width: Some(crate::model::Dimension::Cells(20)),
+                flex: 0,
                 padding: 0,
                 gap: 0,
                 style: crate::model::StyleSpec::default(),
+                meta: crate::model::ControlMeta::default(),
+                height: None,
+                overflow: crate::model::Overflow::Visible,
+                visibility: crate::model::Visibility::Visible,
                 children: Vec::new(),
             },
             Element::Box {
@@ -2844,9 +3527,14 @@ mod tests {
                 direction: Direction::Column,
                 border: BorderStyle::None,
                 width: None,
+                flex: 0,
                 padding: 0,
                 gap: 0,
                 style: crate::model::StyleSpec::default(),
+                meta: crate::model::ControlMeta::default(),
+                height: None,
+                overflow: crate::model::Overflow::Visible,
+                visibility: crate::model::Visibility::Visible,
                 children: Vec::new(),
             },
         ];

@@ -10,7 +10,8 @@ use ratatui::layout::Rect;
 use serde_json::{Map, Value};
 
 use crate::model::{
-    ButtonAction, ChoiceOption, Dialog, Element, MenuItemAction, OptionNavigation, RadioActivation,
+    ButtonAction, ChoiceOption, ControlMeta, Dialog, Element, MenuItemAction, OptionNavigation,
+    RadioActivation, TextKind,
 };
 
 /// A decoded image, kept in RGBA so the renderer can blend transparency over
@@ -31,6 +32,7 @@ pub enum ControlState {
         value: String,
         cursor: usize,
         max_length: Option<usize>,
+        kind: TextKind,
         multiline: bool,
         readonly: bool,
     },
@@ -114,10 +116,26 @@ pub enum KeyAction {
 #[derive(Debug, Clone)]
 pub enum MouseTarget {
     Control(String),
-    ChoiceOption { id: String, index: usize },
+    ChoiceOption {
+        id: String,
+        index: usize,
+    },
     Button(usize),
-    MenuItem { button: usize, index: usize },
-    GraphItem { id: String, value: String },
+    MenuItem {
+        button: usize,
+        index: usize,
+    },
+    GraphItem {
+        id: String,
+        value: String,
+    },
+    DateDay {
+        id: String,
+        year: i32,
+        month: i32,
+        day: i32,
+    },
+    ScrollBox(String),
 }
 
 /// An open dropdown menu attached to a footer button.
@@ -172,6 +190,8 @@ pub struct App {
     /// Decoded images keyed by the path exactly as it appears in the dialog.
     pub images: HashMap<String, Result<LoadedImage, String>>,
     pub menu: Option<OpenMenu>,
+    pub validation_error: Option<String>,
+    pub container_scroll: HashMap<String, u16>,
 }
 
 impl App {
@@ -180,7 +200,7 @@ impl App {
 
         let mut states = HashMap::new();
         let mut focusables = Vec::new();
-        collect_state(&dialog.children, &mut states, &mut focusables);
+        collect_state(&dialog.children, &mut states, &mut focusables, false);
         let mut search_scopes = HashMap::new();
         let mut search_ids = Vec::new();
         collect_search_scopes(&dialog.children, None, &mut search_scopes, &mut search_ids);
@@ -196,6 +216,7 @@ impl App {
             &mut option_navigation,
             &mut radio_exit_on_enter,
             &mut radio_active,
+            false,
         );
         for (index, _) in dialog.buttons.iter().enumerate() {
             focusables.push(FocusTarget::Button(index));
@@ -235,6 +256,8 @@ impl App {
             last_slider_click: None,
             images,
             menu: None,
+            validation_error: None,
+            container_scroll: HashMap::new(),
         })
     }
 
@@ -256,7 +279,169 @@ impl App {
         self.states.get(id)
     }
 
+    pub(crate) fn condition_matches(&self, condition: &str) -> bool {
+        let condition = condition.trim();
+        if let Some(id) = condition.strip_prefix('!') {
+            return !self.condition_matches(id);
+        }
+        if let Some((id, expected)) = condition.split_once('=') {
+            let Some(state) = self.states.get(id.trim()) else {
+                return false;
+            };
+            return match state {
+                ControlState::Bool(value) => value.to_string() == expected.trim(),
+                ControlState::Text { value, .. } => value == expected.trim(),
+                ControlState::Number { value, .. } | ControlState::Slider { value, .. } => {
+                    value.to_string() == expected.trim()
+                }
+                ControlState::Choice { options, selected } => options
+                    .get(*selected)
+                    .is_some_and(|option| option.value == expected.trim()),
+            };
+        }
+        matches!(self.states.get(condition), Some(ControlState::Bool(true)))
+    }
+
+    fn control_meta(&self, id: &str) -> Option<ControlMeta> {
+        fn find(elements: &[Element], id: &str) -> Option<ControlMeta> {
+            for element in elements {
+                match element {
+                    Element::Checkbox {
+                        id: element_id,
+                        meta,
+                        ..
+                    }
+                    | Element::Text {
+                        id: element_id,
+                        meta,
+                        ..
+                    }
+                    | Element::Radio {
+                        id: element_id,
+                        meta,
+                        ..
+                    }
+                    | Element::Select {
+                        id: element_id,
+                        meta,
+                        ..
+                    }
+                    | Element::Table {
+                        id: element_id,
+                        meta,
+                        ..
+                    }
+                    | Element::Slider {
+                        id: element_id,
+                        meta,
+                        ..
+                    } if element_id == id => return Some(meta.clone()),
+                    Element::Number {
+                        id: element_id,
+                        readonly,
+                        disabled,
+                        enabled_when,
+                        required,
+                        required_when,
+                        description,
+                        tooltip,
+                        help,
+                        ..
+                    } if element_id == id => {
+                        return Some(ControlMeta {
+                            readonly: *readonly,
+                            disabled: *disabled,
+                            enabled_when: enabled_when.clone(),
+                            required: *required,
+                            required_when: required_when.clone(),
+                            description: description.clone(),
+                            tooltip: tooltip.clone(),
+                            help: help.clone(),
+                            ..ControlMeta::default()
+                        });
+                    }
+                    _ => {}
+                }
+                if let Some(children) = element.children() {
+                    if let Some(found) = find(children, id) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        find(&self.dialog.children, id)
+    }
+
+    pub fn control_enabled(&self, id: &str) -> bool {
+        let Some(meta) = self.control_meta(id) else {
+            return true;
+        };
+        !meta.disabled
+            && !meta.readonly
+            && meta
+                .enabled_when
+                .as_deref()
+                .is_none_or(|condition| self.condition_matches(condition))
+    }
+
+    pub fn control_visible(&self, id: &str) -> bool {
+        fn find(elements: &[Element], id: &str, app: &App, parent_visible: bool) -> Option<bool> {
+            for element in elements {
+                let here_visible = match element {
+                    Element::Box {
+                        visibility, meta, ..
+                    } => {
+                        parent_visible
+                            && *visibility == crate::model::Visibility::Visible
+                            && meta
+                                .visible_when
+                                .as_deref()
+                                .is_none_or(|condition| app.condition_matches(condition))
+                    }
+                    Element::Text { meta, .. } | Element::Checkbox { meta, .. } => {
+                        parent_visible
+                            && meta
+                                .visible_when
+                                .as_deref()
+                                .is_none_or(|condition| app.condition_matches(condition))
+                    }
+                    Element::Radio { meta, .. }
+                    | Element::Select { meta, .. }
+                    | Element::Table { meta, .. }
+                    | Element::Slider { meta, .. } => {
+                        parent_visible
+                            && meta
+                                .visible_when
+                                .as_deref()
+                                .is_none_or(|condition| app.condition_matches(condition))
+                    }
+                    Element::Number { visible_when, .. } => {
+                        parent_visible
+                            && visible_when
+                                .as_deref()
+                                .is_none_or(|condition| app.condition_matches(condition))
+                    }
+                    _ => parent_visible,
+                };
+                if element.control_id() == Some(id) {
+                    return Some(here_visible);
+                }
+                if let Some(children) = element.children()
+                    && let Some(found) = find(children, id, app, here_visible)
+                {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        find(&self.dialog.children, id, self, true).unwrap_or(true)
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> KeyAction {
+        if !matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+            self.validation_error = None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
         {
@@ -327,11 +512,15 @@ impl App {
                 return KeyAction::Continue;
             }
             KeyCode::PageUp => {
-                self.scroll_page(-1);
+                if !self.scroll_focused_box(-1) {
+                    self.scroll_page(-1);
+                }
                 return KeyAction::Continue;
             }
             KeyCode::PageDown => {
-                self.scroll_page(1);
+                if !self.scroll_focused_box(1) {
+                    self.scroll_page(1);
+                }
                 return KeyAction::Continue;
             }
             KeyCode::Home => {
@@ -452,6 +641,7 @@ impl App {
     /// Handle a mouse click, with the mouse button deciding between a button's
     /// normal click action and its dropdown menu (when configured).
     pub fn handle_mouse(&mut self, column: u16, row: u16, mouse_button: MouseButton) -> KeyAction {
+        self.validation_error = None;
         let Some(region) = self
             .mouse_regions
             .iter()
@@ -498,10 +688,23 @@ impl App {
                 if mouse_button != MouseButton::Left {
                     return KeyAction::Continue;
                 }
-                KeyAction::Finish(
-                    self.finish(OutcomeAction::Submit, Some(format!("__graph:{id}:{value}"))),
-                )
+                self.submit(Some(format!("__graph:{id}:{value}")), None)
             }
+            MouseTarget::DateDay {
+                id,
+                year,
+                month,
+                day,
+            } => {
+                if self.control_enabled(&id)
+                    && let Some(ControlState::Text { value, cursor, .. }) = self.states.get_mut(&id)
+                {
+                    *value = format!("{year:04}-{month:02}-{day:02}");
+                    *cursor = value.chars().count();
+                }
+                KeyAction::Continue
+            }
+            MouseTarget::ScrollBox(_) => KeyAction::Continue,
             MouseTarget::Button(index) => {
                 if let Some(position) = self
                     .focusables
@@ -536,6 +739,9 @@ impl App {
                 if !valid_choice {
                     return KeyAction::Continue;
                 }
+                if !self.control_enabled(&id) {
+                    return KeyAction::Continue;
+                }
                 if let Some(ControlState::Choice { selected, .. }) = self.states.get_mut(&id) {
                     *selected = index;
                 }
@@ -546,14 +752,15 @@ impl App {
                 if self.radio_exit_on_enter.contains(&id)
                     || self.radio_activation.get(&id) == Some(&RadioActivation::Immediate)
                 {
-                    KeyAction::Finish(
-                        self.finish(OutcomeAction::Submit, Some(format!("__radio:{id}"))),
-                    )
+                    self.submit(Some(format!("__radio:{id}")), None)
                 } else {
                     KeyAction::Continue
                 }
             }
             MouseTarget::Control(id) => {
+                if !self.control_enabled(&id) {
+                    return KeyAction::Continue;
+                }
                 if let Some(position) = self
                     .focusables
                     .iter()
@@ -623,6 +830,21 @@ impl App {
     }
 
     pub fn handle_scroll(&mut self, column: u16, row: u16, direction: i32) {
+        if let Some(id) = self.mouse_regions.iter().rev().find_map(|region| {
+            if !region
+                .area
+                .contains(ratatui::layout::Position::new(column, row))
+            {
+                return None;
+            }
+            match &region.target {
+                MouseTarget::ScrollBox(id) => Some(id.clone()),
+                _ => None,
+            }
+        }) {
+            self.scroll_container(&id, direction);
+            return;
+        }
         // A wheel over a select/radio should move through its options rather
         // than scrolling the dialog container (which is a no-op when the
         // dialog already fits on screen). Fall back to the focused choice so
@@ -640,6 +862,8 @@ impl App {
                 MouseTarget::ChoiceOption { id, .. } | MouseTarget::Control(id) => Some(id.clone()),
                 MouseTarget::Button(_)
                 | MouseTarget::MenuItem { .. }
+                | MouseTarget::DateDay { .. }
+                | MouseTarget::ScrollBox(_)
                 | MouseTarget::GraphItem { .. } => None,
             })
             .filter(|id| matches!(self.states.get(id), Some(ControlState::Choice { .. })));
@@ -684,6 +908,30 @@ impl App {
 
     fn scroll_page(&mut self, direction: i32) {
         self.scroll_by(direction.saturating_mul(i32::from(self.scroll_step)));
+    }
+
+    fn scroll_container(&mut self, id: &str, direction: i32) {
+        let offset = self.container_scroll.entry(id.to_owned()).or_default();
+        if direction < 0 {
+            *offset = offset.saturating_sub(direction.unsigned_abs() as u16);
+        } else {
+            *offset = offset.saturating_add(direction as u16);
+        }
+        self.manual_scroll = false;
+    }
+
+    fn scroll_focused_box(&mut self, direction: i32) -> bool {
+        let Some(control_id) = self.focused_control() else {
+            return false;
+        };
+        let Some(box_id) = find_scroll_box(&self.dialog.children, control_id, None) else {
+            return false;
+        };
+        self.scroll_container(
+            &box_id,
+            direction.saturating_mul(i32::from(self.scroll_step)),
+        );
+        true
     }
 
     fn scroll_by(&mut self, delta: i32) {
@@ -747,9 +995,7 @@ impl App {
                 }
                 self.radio_active.insert(id.clone(), true);
                 if self.radio_exit_on_enter.contains(&id) {
-                    return KeyAction::Finish(
-                        self.finish(OutcomeAction::Submit, Some(format!("__radio:{id}"))),
-                    );
+                    return self.submit(Some(format!("__radio:{id}")), None);
                 }
                 if !self.dialog.enter_submits {
                     return KeyAction::Continue;
@@ -757,12 +1003,10 @@ impl App {
                 if candidate != selected {
                     return KeyAction::Continue;
                 }
-                KeyAction::Finish(self.finish(OutcomeAction::Submit, None))
+                self.submit(None, None)
             }
             Some(FocusTarget::Control(_)) if !self.dialog.enter_submits => KeyAction::Continue,
-            Some(FocusTarget::Control(_)) | None => {
-                KeyAction::Finish(self.finish(OutcomeAction::Submit, None))
-            }
+            Some(FocusTarget::Control(_)) | None => self.submit(None, None),
         }
     }
 
@@ -772,9 +1016,7 @@ impl App {
         };
         let name = button.name().to_owned();
         match button.action.clone() {
-            ButtonAction::Submit => {
-                KeyAction::Finish(self.finish(OutcomeAction::Submit, Some(name)))
-            }
+            ButtonAction::Submit => self.submit(Some(name), None),
             ButtonAction::Cancel => {
                 KeyAction::Finish(self.finish(OutcomeAction::Cancel, Some(name)))
             }
@@ -802,33 +1044,29 @@ impl App {
                 KeyAction::Continue
             }
             ButtonAction::FocusNext => {
-                if !self.focusables.is_empty() {
-                    self.focus = (self.focus + 1) % self.focusables.len();
-                }
+                self.move_focus(1);
                 KeyAction::Continue
             }
             ButtonAction::FocusPrevious => {
-                if !self.focusables.is_empty() {
-                    self.focus = (self.focus + self.focusables.len() - 1) % self.focusables.len();
-                }
+                self.move_focus(-1);
                 KeyAction::Continue
             }
             ButtonAction::Toggle(id) => {
-                if let Some(ControlState::Bool(value)) = self.states.get_mut(&id) {
+                if self.control_enabled(&id)
+                    && let Some(ControlState::Bool(value)) = self.states.get_mut(&id)
+                {
                     *value = !*value;
                 }
                 KeyAction::Continue
             }
             ButtonAction::SubmitSection(id) => {
-                let mut outcome = self.finish(OutcomeAction::Submit, Some(format!("section:{id}")));
-                let mut section_ids = Vec::new();
-                if let Some(Element::Box { children, .. }) =
+                let Some(Element::Box { children, .. }) =
                     Self::find_box_element(&self.dialog.children, &id)
-                {
-                    collect_control_ids(children, &mut section_ids);
-                }
-                outcome.values.retain(|key, _| section_ids.contains(key));
-                KeyAction::Finish(outcome)
+                else {
+                    return KeyAction::Continue;
+                };
+                let children = children.clone();
+                self.submit(Some(format!("section:{id}")), Some(&children))
             }
         }
     }
@@ -849,10 +1087,240 @@ impl App {
         }
     }
 
+    fn submit(&mut self, button: Option<String>, scope: Option<&[Element]>) -> KeyAction {
+        let elements = scope.unwrap_or(&self.dialog.children);
+        if let Some((id, message)) = self.validate_elements(elements) {
+            self.validation_error = Some(format!("{id}: {message}"));
+            if let Some(position) = self
+                .focusables
+                .iter()
+                .position(|target| *target == FocusTarget::Control(id.clone()))
+            {
+                self.focus = position;
+                self.manual_scroll = false;
+            }
+            return KeyAction::Continue;
+        }
+        self.validation_error = None;
+        let mut outcome = self.finish(OutcomeAction::Submit, button);
+        if let Some(scope) = scope {
+            let mut ids = Vec::new();
+            collect_control_ids(scope, &mut ids);
+            outcome.values.retain(|key, _| ids.contains(key));
+        }
+        KeyAction::Finish(outcome)
+    }
+
+    fn validate_elements(&self, elements: &[Element]) -> Option<(String, String)> {
+        for element in elements {
+            match element {
+                Element::Box {
+                    children,
+                    meta,
+                    visibility,
+                    ..
+                } => {
+                    if *visibility != crate::model::Visibility::Visible
+                        || meta
+                            .visible_when
+                            .as_deref()
+                            .is_some_and(|condition| !self.condition_matches(condition))
+                    {
+                        continue;
+                    }
+                    if let Some(error) = self.validate_elements(children) {
+                        return Some(error);
+                    }
+                }
+                Element::Text {
+                    id,
+                    min_length,
+                    max_length,
+                    pattern,
+                    kind,
+                    meta,
+                    ..
+                } => {
+                    if !meta
+                        .visible_when
+                        .as_deref()
+                        .is_none_or(|condition| self.condition_matches(condition))
+                        || !self.control_enabled(id)
+                    {
+                        continue;
+                    }
+                    let value = match self.states.get(id) {
+                        Some(ControlState::Text { value, .. }) => value.as_str(),
+                        _ => "",
+                    };
+                    let required = meta.required
+                        || meta
+                            .required_when
+                            .as_deref()
+                            .is_some_and(|condition| self.condition_matches(condition));
+                    if required && value.trim().is_empty() {
+                        return Some((id.clone(), "a value is required".into()));
+                    }
+                    if !value.is_empty()
+                        && min_length.is_some_and(|minimum| value.chars().count() < minimum)
+                    {
+                        return Some((
+                            id.clone(),
+                            format!(
+                                "must contain at least {} characters",
+                                min_length.unwrap_or_default()
+                            ),
+                        ));
+                    }
+                    if !value.is_empty()
+                        && max_length.is_some_and(|maximum| value.chars().count() > maximum)
+                    {
+                        return Some((
+                            id.clone(),
+                            format!(
+                                "must contain at most {} characters",
+                                max_length.unwrap_or_default()
+                            ),
+                        ));
+                    }
+                    if !value.is_empty()
+                        && pattern.as_deref().is_some_and(|pattern| {
+                            regex::Regex::new(pattern).is_ok_and(|regex| !regex.is_match(value))
+                        })
+                    {
+                        return Some((id.clone(), "does not match the required pattern".into()));
+                    }
+                    if !value.is_empty() && *kind == TextKind::Date && !valid_date(value) {
+                        return Some((id.clone(), "enter a valid date as YYYY-MM-DD".into()));
+                    }
+                    if !value.is_empty() && *kind == TextKind::Time && !valid_time(value) {
+                        return Some((
+                            id.clone(),
+                            "enter a valid time as HH:MM or HH:MM:SS".into(),
+                        ));
+                    }
+                    if !value.is_empty() && *kind == TextKind::Color && !valid_hex_color(value) {
+                        return Some((id.clone(), "enter a color as #RRGGBB".into()));
+                    }
+                }
+                Element::Checkbox { id, meta, .. } => {
+                    if !meta
+                        .visible_when
+                        .as_deref()
+                        .is_none_or(|condition| self.condition_matches(condition))
+                        || !self.control_enabled(id)
+                    {
+                        continue;
+                    }
+                    let required = meta.required
+                        || meta
+                            .required_when
+                            .as_deref()
+                            .is_some_and(|condition| self.condition_matches(condition));
+                    if required && !matches!(self.states.get(id), Some(ControlState::Bool(true))) {
+                        return Some((id.clone(), "must be enabled".into()));
+                    }
+                }
+                Element::Radio { id, meta, .. } => {
+                    if !self.control_visible(id) || !self.control_enabled(id) {
+                        continue;
+                    }
+                    let required = meta.required
+                        || meta
+                            .required_when
+                            .as_deref()
+                            .is_some_and(|condition| self.condition_matches(condition));
+                    if required && !self.radio_active.get(id).copied().unwrap_or(false) {
+                        return Some((id.clone(), "choose an option".into()));
+                    }
+                }
+                Element::Select { id, meta, .. } => {
+                    if !self.control_visible(id) || !self.control_enabled(id) {
+                        continue;
+                    }
+                    let required = meta.required
+                        || meta
+                            .required_when
+                            .as_deref()
+                            .is_some_and(|condition| self.condition_matches(condition));
+                    if required
+                        && matches!(self.states.get(id), Some(ControlState::Choice { options, .. }) if options.is_empty())
+                    {
+                        return Some((id.clone(), "choose an option".into()));
+                    }
+                }
+                Element::Table { id, rows, meta, .. } => {
+                    if !self.control_visible(id) || !self.control_enabled(id) {
+                        continue;
+                    }
+                    let required = meta.required
+                        || meta
+                            .required_when
+                            .as_deref()
+                            .is_some_and(|condition| self.condition_matches(condition));
+                    if required && rows.is_empty() {
+                        return Some((id.clone(), "choose a row".into()));
+                    }
+                }
+                Element::Number {
+                    id,
+                    min,
+                    max,
+                    pattern,
+                    required,
+                    required_when,
+                    ..
+                } => {
+                    if !self.control_visible(id) || !self.control_enabled(id) {
+                        continue;
+                    }
+                    let value = match self.states.get(id) {
+                        Some(ControlState::Number { value, .. }) => *value,
+                        _ => 0,
+                    };
+                    if *required
+                        || required_when
+                            .as_deref()
+                            .is_some_and(|condition| self.condition_matches(condition))
+                    { /* numeric inputs always carry a value */
+                    }
+                    if min.is_some_and(|minimum| value < minimum) {
+                        return Some((
+                            id.clone(),
+                            format!("must be at least {}", min.unwrap_or_default()),
+                        ));
+                    }
+                    if max.is_some_and(|maximum| value > maximum) {
+                        return Some((
+                            id.clone(),
+                            format!("must be at most {}", max.unwrap_or_default()),
+                        ));
+                    }
+                    if pattern.as_deref().is_some_and(|pattern| {
+                        regex::Regex::new(pattern)
+                            .is_ok_and(|regex| !regex.is_match(&value.to_string()))
+                    }) {
+                        return Some((id.clone(), "does not match the required pattern".into()));
+                    }
+                }
+                Element::Row { children, .. }
+                | Element::Column { children, .. }
+                | Element::Grid { children, .. } => {
+                    if let Some(error) = self.validate_elements(children) {
+                        return Some(error);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn reset_all(&mut self) {
+        self.validation_error = None;
         let mut states = HashMap::new();
         let mut controls = Vec::new();
-        collect_state(&self.dialog.children, &mut states, &mut controls);
+        collect_state(&self.dialog.children, &mut states, &mut controls, true);
         self.radio_focus.clear();
         self.radio_activation.clear();
         self.option_navigation.clear();
@@ -865,6 +1333,7 @@ impl App {
             &mut self.option_navigation,
             &mut self.radio_exit_on_enter,
             &mut self.radio_active,
+            true,
         );
         self.states = states;
         self.focus = 0;
@@ -874,6 +1343,7 @@ impl App {
         self.visible_options.clear();
         self.last_slider_click = None;
         self.menu = None;
+        self.container_scroll.clear();
     }
 
     fn find_control_element<'a>(elements: &'a [Element], id: &str) -> Option<&'a Element> {
@@ -901,12 +1371,18 @@ impl App {
     }
 
     fn reset_element(&mut self, id: &str) {
+        self.validation_error = None;
         let Some(element) = Self::find_control_element(&self.dialog.children, id) else {
             return;
         };
         let mut states = HashMap::new();
         let mut focusables = Vec::new();
-        collect_state(std::slice::from_ref(element), &mut states, &mut focusables);
+        collect_state(
+            std::slice::from_ref(element),
+            &mut states,
+            &mut focusables,
+            true,
+        );
         for (key, value) in states {
             self.states.insert(key, value);
         }
@@ -920,7 +1396,11 @@ impl App {
             ..
         } = element
         {
-            self.radio_focus.insert(id.clone(), *selected);
+            let reset_selected = match self.states.get(id) {
+                Some(ControlState::Choice { selected, .. }) => *selected,
+                _ => *selected,
+            };
+            self.radio_focus.insert(id.clone(), reset_selected);
             self.radio_activation.insert(id.clone(), *activation);
             self.option_navigation.insert(id.clone(), *navigation);
             if *exit_on_enter {
@@ -970,6 +1450,7 @@ impl App {
         for control_id in ids.drain(..) {
             self.reset_element(&control_id);
         }
+        self.container_scroll.insert(id.to_owned(), 0);
     }
 
     fn move_focus(&mut self, delta: i32) {
@@ -977,8 +1458,18 @@ impl App {
             return;
         }
         let length = self.focusables.len() as i32;
-        let next = (self.focus as i32 + delta).rem_euclid(length);
-        self.focus = next as usize;
+        let step = if delta.is_negative() { -1 } else { 1 };
+        for offset in 1..=length {
+            let next = (self.focus as i32 + step * offset).rem_euclid(length) as usize;
+            let enabled = match &self.focusables[next] {
+                FocusTarget::Control(id) => self.control_visible(id) && self.control_enabled(id),
+                FocusTarget::Button(_) => true,
+            };
+            if enabled {
+                self.focus = next;
+                break;
+            }
+        }
         self.manual_scroll = false;
     }
 
@@ -1011,6 +1502,30 @@ impl App {
             self.move_focus(delta);
             return;
         };
+        if !self.control_visible(&id) || !self.control_enabled(&id) {
+            self.move_focus(delta);
+            return;
+        }
+        if matches!(
+            self.states.get(&id),
+            Some(ControlState::Text {
+                kind: TextKind::Date | TextKind::Time | TextKind::Color,
+                ..
+            })
+        ) {
+            self.adjust_special_text(&id, delta);
+            return;
+        }
+        if matches!(
+            self.states.get(&id),
+            Some(ControlState::Text {
+                multiline: true,
+                ..
+            })
+        ) {
+            self.move_text_vertical(&id, delta);
+            return;
+        }
         let navigation = self.option_navigation.get(&id).copied().unwrap_or_default();
         if navigation == OptionNavigation::Focus {
             self.move_focus(delta);
@@ -1065,6 +1580,122 @@ impl App {
         }
     }
 
+    fn move_text_vertical(&mut self, id: &str, delta: i32) {
+        let Some(ControlState::Text { value, cursor, .. }) = self.states.get_mut(id) else {
+            return;
+        };
+        let chars: Vec<char> = value.chars().collect();
+        let current = (*cursor).min(chars.len());
+        let line_start = chars[..current]
+            .iter()
+            .rposition(|character| *character == '\n')
+            .map_or(0, |index| index + 1);
+        let column = current - line_start;
+        if delta < 0 {
+            if line_start == 0 {
+                return;
+            }
+            let previous_end = line_start - 1;
+            let previous_start = chars[..previous_end]
+                .iter()
+                .rposition(|character| *character == '\n')
+                .map_or(0, |index| index + 1);
+            *cursor = previous_start + column.min(previous_end - previous_start);
+        } else {
+            let line_end = chars[current..]
+                .iter()
+                .position(|character| *character == '\n')
+                .map_or(chars.len(), |offset| current + offset);
+            if line_end == chars.len() {
+                return;
+            }
+            let next_start = line_end + 1;
+            let next_end = chars[next_start..]
+                .iter()
+                .position(|character| *character == '\n')
+                .map_or(chars.len(), |offset| next_start + offset);
+            *cursor = next_start + column.min(next_end - next_start);
+        }
+    }
+
+    fn adjust_special_text(&mut self, id: &str, delta: i32) {
+        let Some(ControlState::Text {
+            value,
+            cursor,
+            kind,
+            ..
+        }) = self.states.get_mut(id)
+        else {
+            return;
+        };
+        match kind {
+            TextKind::Time => {
+                let parts: Vec<u32> = value
+                    .split(':')
+                    .map(|part| part.parse().unwrap_or(0))
+                    .collect();
+                let mut time = [0u32, 0, 0];
+                for (target, part) in time.iter_mut().zip(parts) {
+                    *target = part;
+                }
+                let part = (*cursor / 3).min(2);
+                let maximum = if part == 0 { 23 } else { 59 };
+                time[part] = (time[part] as i32 + delta).rem_euclid(maximum as i32 + 1) as u32;
+                let include_seconds = value.matches(':').count() > 1;
+                *value = if include_seconds {
+                    format!("{:02}:{:02}:{:02}", time[0], time[1], time[2])
+                } else {
+                    format!("{:02}:{:02}", time[0], time[1])
+                };
+                *cursor = (*cursor).min(value.chars().count());
+            }
+            TextKind::Date => {
+                let parts: Vec<i32> = value
+                    .split('-')
+                    .map(|part| part.parse().unwrap_or(1))
+                    .collect();
+                let mut date = [2000, 1, 1];
+                for (target, part) in date.iter_mut().zip(parts) {
+                    *target = part;
+                }
+                let part = if *cursor < 4 {
+                    0
+                } else if *cursor < 7 {
+                    1
+                } else {
+                    2
+                };
+                if part == 0 {
+                    date[0] = (date[0] + delta).clamp(1, 9999);
+                }
+                if part == 1 {
+                    date[1] = (date[1] - 1 + delta).rem_euclid(12) + 1;
+                }
+                let days = days_in_month(date[0], date[1]);
+                if part == 2 {
+                    date[2] = (date[2] - 1 + delta).rem_euclid(days) + 1;
+                }
+                date[2] = date[2].clamp(1, days);
+                *value = format!("{:04}-{:02}-{:02}", date[0], date[1], date[2]);
+                *cursor = (*cursor).min(value.chars().count());
+            }
+            TextKind::Color => {
+                let mut hex = value.strip_prefix('#').unwrap_or("000000").to_owned();
+                if hex.len() != 6 {
+                    hex = "000000".to_owned();
+                }
+                let byte = (*cursor / 2).min(2);
+                if let Ok(number) = u8::from_str_radix(&hex[byte * 2..byte * 2 + 2], 16) {
+                    let next = (i16::from(number) + delta as i16 * 4).rem_euclid(256) as u8;
+                    hex.replace_range(byte * 2..byte * 2 + 2, &format!("{next:02X}"));
+                }
+                *value = format!("#{hex}");
+                *cursor = (*cursor).min(value.chars().count());
+            }
+            _ => {}
+        }
+    }
+
     fn move_choice_cursor(&mut self, id: &str, target: usize) {
         if self.radio_activation.get(id) == Some(&RadioActivation::Enter) {
             self.radio_focus.insert(id.to_owned(), target);
@@ -1086,6 +1717,9 @@ impl App {
         };
         match target {
             FocusTarget::Control(id) => {
+                if !self.control_enabled(&id) {
+                    return;
+                }
                 if matches!(self.states.get(&id), Some(ControlState::Choice { .. })) {
                     self.move_focus(delta);
                     return;
@@ -1147,6 +1781,9 @@ impl App {
         let Some(id) = self.focused_control().map(str::to_owned) else {
             return;
         };
+        if !self.control_visible(&id) || !self.control_enabled(&id) {
+            return;
+        }
         if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) {
             let (length, selected) = match self.states.get(&id) {
                 Some(ControlState::Choice { options, selected }) => (options.len(), *selected),
@@ -1206,6 +1843,9 @@ impl App {
                 }
             }
             Some(FocusTarget::Control(id)) => {
+                if !self.control_enabled(&id) {
+                    return None;
+                }
                 if matches!(self.states.get(&id), Some(ControlState::Text { .. })) {
                     self.edit_text(|text| text.insert(' '));
                     return None;
@@ -1224,6 +1864,9 @@ impl App {
     }
 
     fn change_choice(&mut self, id: &str, delta: i32) {
+        if !self.control_visible(id) || !self.control_enabled(id) {
+            return;
+        }
         let length = match self.states.get(id) {
             Some(ControlState::Choice { options, .. }) => options.len(),
             _ => return,
@@ -1292,6 +1935,9 @@ impl App {
     }
 
     fn begin_slider_edit(&mut self, id: &str) {
+        if !self.control_visible(id) || !self.control_enabled(id) {
+            return;
+        }
         if !matches!(
             self.states.get(id),
             Some(ControlState::Slider { .. } | ControlState::Number { .. })
@@ -1391,6 +2037,9 @@ impl App {
         let Some(id) = self.focused_control().map(str::to_owned) else {
             return;
         };
+        if !self.control_enabled(&id) {
+            return;
+        }
         let Some(ControlState::Text {
             value,
             cursor,
@@ -1418,6 +2067,51 @@ fn cycle(current: usize, delta: i32, length: usize) -> usize {
         return 0;
     }
     (current as i32 + delta).rem_euclid(length as i32) as usize
+}
+
+pub(crate) fn days_in_month(year: i32, month: i32) -> i32 {
+    match month {
+        2 if year % 400 == 0 || (year % 4 == 0 && year % 100 != 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn valid_date(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(year), Ok(month), Ok(day)) = (
+        year.parse::<i32>(),
+        month.parse::<i32>(),
+        day.parse::<i32>(),
+    ) else {
+        return false;
+    };
+    (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day)
+}
+
+fn valid_time(value: &str) -> bool {
+    let parts: Vec<_> = value.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return false;
+    }
+    let parsed: Option<Vec<u32>> = parts.iter().map(|part| part.parse::<u32>().ok()).collect();
+    let Some(parsed) = parsed else {
+        return false;
+    };
+    parsed[0] <= 23 && parsed[1] <= 59 && parsed.get(2).is_none_or(|seconds| *seconds <= 59)
+}
+
+fn valid_hex_color(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix('#') else {
+        return false;
+    };
+    (hex.len() == 6 || hex.len() == 3) && hex.chars().all(|character| character.is_ascii_hexdigit())
 }
 
 struct TextEdit<'a> {
@@ -1542,11 +2236,13 @@ fn collect_radios(
     option_navigations: &mut HashMap<String, OptionNavigation>,
     exit_on_enter: &mut HashSet<String>,
     active: &mut HashMap<String, bool>,
+    use_defaults: bool,
 ) {
     for element in elements {
         if let Element::Radio {
             id,
             selected,
+            default,
             activation: behavior,
             navigation: option_navigation,
             exit_on_enter: exit,
@@ -1554,7 +2250,14 @@ fn collect_radios(
             ..
         } = element
         {
-            focus.insert(id.clone(), *selected);
+            focus.insert(
+                id.clone(),
+                if use_defaults {
+                    default.unwrap_or(*selected)
+                } else {
+                    *selected
+                },
+            );
             activation.insert(id.clone(), *behavior);
             option_navigations.insert(id.clone(), *option_navigation);
             if *exit {
@@ -1583,6 +2286,7 @@ fn collect_radios(
                 option_navigations,
                 exit_on_enter,
                 active,
+                use_defaults,
             );
         }
     }
@@ -1629,10 +2333,33 @@ fn collect_control_ids(elements: &[Element], ids: &mut Vec<String>) {
     }
 }
 
+fn find_scroll_box(elements: &[Element], control_id: &str, parent: Option<&str>) -> Option<String> {
+    for element in elements {
+        let scroll_box = match element {
+            Element::Box {
+                id: Some(id),
+                overflow: crate::model::Overflow::Scroll,
+                ..
+            } => Some(id.as_str()),
+            _ => parent,
+        };
+        if element.control_id() == Some(control_id) {
+            return scroll_box.map(str::to_owned);
+        }
+        if let Some(children) = element.children()
+            && let Some(found) = find_scroll_box(children, control_id, scroll_box)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn collect_state(
     elements: &[Element],
     states: &mut HashMap<String, ControlState>,
     focusables: &mut Vec<FocusTarget>,
+    use_defaults: bool,
 ) {
     for element in elements {
         match element {
@@ -1648,6 +2375,7 @@ fn collect_state(
                         value: String::new(),
                         cursor: 0,
                         max_length: Some(128),
+                        kind: TextKind::Text,
                         multiline: false,
                         readonly: false,
                     },
@@ -1657,11 +2385,14 @@ fn collect_state(
             Element::Checkbox {
                 id, checked, meta, ..
             } => {
-                let checked = meta
-                    .default
-                    .as_ref()
-                    .and_then(Value::as_bool)
-                    .unwrap_or(*checked);
+                let checked = if use_defaults {
+                    meta.default
+                        .as_ref()
+                        .and_then(Value::as_bool)
+                        .unwrap_or(*checked)
+                } else {
+                    *checked
+                };
                 states.insert(id.clone(), ControlState::Bool(checked));
                 focusables.push(FocusTarget::Control(id.clone()));
             }
@@ -1669,12 +2400,14 @@ fn collect_state(
                 id,
                 options,
                 selected,
+                default,
                 ..
             }
             | Element::Select {
                 id,
                 options,
                 selected,
+                default,
                 ..
             } => {
                 let options = options
@@ -1686,18 +2419,31 @@ fn collect_state(
                     id.clone(),
                     ControlState::Choice {
                         options,
-                        selected: *selected,
+                        selected: if use_defaults {
+                            default.unwrap_or(*selected)
+                        } else {
+                            *selected
+                        },
                     },
                 );
                 focusables.push(FocusTarget::Control(id.clone()));
             }
-            Element::Table { id, selected, .. } => {
+            Element::Table {
+                id,
+                selected,
+                default,
+                ..
+            } => {
                 let options = element.table_options().unwrap_or_default();
                 states.insert(
                     id.clone(),
                     ControlState::Choice {
                         options,
-                        selected: *selected,
+                        selected: if use_defaults {
+                            default.unwrap_or(*selected)
+                        } else {
+                            *selected
+                        },
                     },
                 );
                 focusables.push(FocusTarget::Control(id.clone()));
@@ -1710,17 +2456,21 @@ fn collect_state(
                 meta,
                 ..
             } => {
-                let value = meta
-                    .default
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .unwrap_or(value);
+                let value = if use_defaults {
+                    meta.default
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .unwrap_or(value)
+                } else {
+                    value
+                };
                 states.insert(
                     id.clone(),
                     ControlState::Text {
                         value: value.to_owned(),
                         cursor: value.chars().count(),
                         max_length: *max_length,
+                        kind: *kind,
                         multiline: *kind == crate::model::TextKind::Textarea,
                         readonly: meta.readonly || meta.disabled,
                     },
@@ -1733,12 +2483,17 @@ fn collect_state(
                 max,
                 step,
                 value,
+                default,
                 ..
             } => {
                 states.insert(
                     id.clone(),
                     ControlState::Slider {
-                        value: value.unwrap_or(*min),
+                        value: if use_defaults {
+                            default.or(*value).unwrap_or(*min)
+                        } else {
+                            value.unwrap_or(*min)
+                        },
                         min: *min,
                         max: *max,
                         step: *step,
@@ -1758,9 +2513,12 @@ fn collect_state(
                 states.insert(
                     id.clone(),
                     ControlState::Number {
-                        value: default
-                            .unwrap_or(*value)
-                            .clamp(min.unwrap_or(i64::MIN), max.unwrap_or(i64::MAX)),
+                        value: (if use_defaults {
+                            default.unwrap_or(*value)
+                        } else {
+                            *value
+                        })
+                        .clamp(min.unwrap_or(i64::MIN), max.unwrap_or(i64::MAX)),
                         min: min.unwrap_or(i64::MIN),
                         max: max.unwrap_or(i64::MAX),
                         step: *step,
@@ -1772,7 +2530,7 @@ fn collect_state(
         }
 
         if let Some(children) = element.children() {
-            collect_state(children, states, focusables);
+            collect_state(children, states, focusables, use_defaults);
         }
     }
 }
@@ -2261,6 +3019,9 @@ mod tests {
                 value: "Grace".into(),
                 cursor: 5,
                 max_length: None,
+                kind: TextKind::Text,
+                multiline: false,
+                readonly: false,
             },
         );
         app.states.insert("loud".into(), ControlState::Bool(true));
@@ -2318,6 +3079,9 @@ mod tests {
                 value: "Grace".into(),
                 cursor: 5,
                 max_length: None,
+                kind: TextKind::Text,
+                multiline: false,
+                readonly: false,
             },
         );
         app.states.insert(
@@ -2326,6 +3090,9 @@ mod tests {
                 value: "changed".into(),
                 cursor: 7,
                 max_length: None,
+                kind: TextKind::Text,
+                multiline: false,
+                readonly: false,
             },
         );
         app.states.insert(
@@ -2383,6 +3150,9 @@ mod tests {
                     value: "edited".into(),
                     cursor: 6,
                     max_length: None,
+                    kind: TextKind::Text,
+                    multiline: false,
+                    readonly: false,
                 },
             );
         }

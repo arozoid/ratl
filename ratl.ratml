@@ -21,7 +21,7 @@
         <color name="error" value="#f38ba8"/>
     </theme>
 
-    <label bold="true">A RatML-described form rendered entirely in the terminal.</label>
+    <label bold="true">A .ratml-described form rendered entirely in the terminal.</label>
 
     <box title="Profile" direction="column" padding="0" gap="0">
         <text id="name" label="Name" value="Ada Lovelace" placeholder="Your name"/>

@@ -1,4 +1,4 @@
-//! RatML XML parsing and conversion into ratl's validated dialog model.
+//! .ratml XML parsing and conversion into ratl's validated dialog model.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +20,7 @@ struct Node {
 pub fn parse_dialog(source: &str) -> Result<Dialog> {
     let root = parse_tree(source)?;
     if root.name != "ratl" {
-        bail!("RatML root element must be <ratl>");
+        bail!(".ratml root element must be <ratl>");
     }
     let mut object = attrs_to_value(&root.attrs);
     let mut children = Vec::new();
@@ -45,7 +45,7 @@ pub fn parse_dialog(source: &str) -> Result<Dialog> {
         }
     }
     object.insert("children".into(), Value::Array(children));
-    serde_json::from_value(Value::Object(object)).context("invalid RatML dialog")
+    serde_json::from_value(Value::Object(object)).context("invalid .ratml dialog")
 }
 
 fn parse_tree(source: &str) -> Result<Node> {
@@ -54,21 +54,21 @@ fn parse_tree(source: &str) -> Result<Node> {
     let mut stack: Vec<Node> = Vec::new();
     let mut root = None;
     loop {
-        match reader.read_event().context("invalid RatML XML")? {
+        match reader.read_event().context("invalid .ratml XML")? {
             Event::Start(element) => {
                 let mut node = Node {
                     name: xml_name(element.name().as_ref())?,
                     ..Node::default()
                 };
                 for attribute in element.attributes().with_checks(true) {
-                    let attribute = attribute.context("invalid RatML attribute")?;
+                    let attribute = attribute.context("invalid .ratml attribute")?;
                     let key = xml_name(attribute.key.as_ref())?;
                     let value = attribute
                         .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                        .context("invalid RatML attribute value")?
+                        .context("invalid .ratml attribute value")?
                         .into_owned();
                     if node.attrs.insert(key.clone(), value).is_some() {
-                        bail!("duplicate RatML attribute {key:?}");
+                        bail!("duplicate .ratml attribute {key:?}");
                     }
                 }
                 stack.push(node);
@@ -79,14 +79,14 @@ fn parse_tree(source: &str) -> Result<Node> {
                     ..Node::default()
                 };
                 for attribute in element.attributes().with_checks(true) {
-                    let attribute = attribute.context("invalid RatML attribute")?;
+                    let attribute = attribute.context("invalid .ratml attribute")?;
                     let key = xml_name(attribute.key.as_ref())?;
                     let value = attribute
                         .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                        .context("invalid RatML attribute value")?
+                        .context("invalid .ratml attribute value")?
                         .into_owned();
                     if node.attrs.insert(key.clone(), value).is_some() {
-                        bail!("duplicate RatML attribute {key:?}");
+                        bail!("duplicate .ratml attribute {key:?}");
                     }
                 }
                 attach_node(node, &mut stack, &mut root)?;
@@ -96,7 +96,7 @@ fn parse_tree(source: &str) -> Result<Node> {
                     let decoded = text.xml_content(quick_xml::XmlVersion::Implicit1_0);
                     node.text.push_str(
                         quick_xml::escape::unescape(decoded.as_ref())
-                            .context("invalid RatML text escape")?
+                            .context("invalid .ratml text escape")?
                             .as_ref(),
                     );
                 } else if !text
@@ -104,7 +104,7 @@ fn parse_tree(source: &str) -> Result<Node> {
                     .trim()
                     .is_empty()
                 {
-                    bail!("text outside the RatML root element");
+                    bail!("text outside the .ratml root element");
                 }
             }
             Event::CData(text) => {
@@ -116,25 +116,25 @@ fn parse_tree(source: &str) -> Result<Node> {
                 }
             }
             Event::End(_) => {
-                let node = stack.pop().context("unexpected RatML closing tag")?;
+                let node = stack.pop().context("unexpected .ratml closing tag")?;
                 attach_node(node, &mut stack, &mut root)?;
             }
-            Event::DocType(_) => bail!("RatML does not allow document type declarations"),
+            Event::DocType(_) => bail!(".ratml does not allow document type declarations"),
             Event::Eof => break,
             _ => {}
         }
     }
     if !stack.is_empty() {
-        bail!("unclosed RatML element <{}>", stack.last().unwrap().name);
+        bail!("unclosed .ratml element <{}>", stack.last().unwrap().name);
     }
-    root.context("RatML document has no root element")
+    root.context(".ratml document has no root element")
 }
 
 fn attach_node(node: Node, stack: &mut [Node], root: &mut Option<Node>) -> Result<()> {
     if let Some(parent) = stack.last_mut() {
         parent.children.push(node);
     } else if root.replace(node).is_some() {
-        bail!("RatML document has more than one root element");
+        bail!(".ratml document has more than one root element");
     }
     Ok(())
 }
@@ -156,6 +156,8 @@ fn scalar(key: &str, value: &str) -> Value {
         "readonly",
         "required",
         "wrap",
+        "exit_on_enter",
+        "start_unselected",
         "bold",
         "italic",
         "underlined",
@@ -176,6 +178,7 @@ fn scalar(key: &str, value: &str) -> Value {
         "column_gap",
         "row_gap",
         "row_height",
+        "rows",
         "selected",
         "step",
         "min",
@@ -274,6 +277,18 @@ fn parse_element(node: &Node) -> Result<Value> {
     ) {
         object.insert("kind".into(), Value::String(snake(&node.name)));
     }
+    if matches!(node.name.as_str(), "file" | "date" | "time" | "color")
+        && !object.contains_key("placeholder")
+    {
+        let placeholder = match node.name.as_str() {
+            "file" => "Path",
+            "date" => "YYYY-MM-DD",
+            "time" => "HH:MM",
+            "color" => "#RRGGBB",
+            _ => unreachable!(),
+        };
+        object.insert("placeholder".into(), Value::String(placeholder.into()));
+    }
     if node.name == "password" {
         object.insert("password".into(), Value::Bool(true));
     }
@@ -294,6 +309,18 @@ fn parse_element(node: &Node) -> Result<Value> {
                 object.insert(key.to_owned(), Value::Number(Number::from(number)));
             }
         }
+    }
+    if matches!(node.name.as_str(), "radio" | "select" | "table")
+        && let Some(Value::String(value)) = object.get("default")
+        && let Ok(index) = value.parse::<usize>()
+    {
+        object.insert("default".into(), Value::Number(Number::from(index as u64)));
+    }
+    if node.name == "slider"
+        && let Some(Value::String(value)) = object.get("default")
+        && let Ok(number) = value.parse::<i64>()
+    {
+        object.insert("default".into(), Value::Number(Number::from(number)));
     }
     if matches!(node.name.as_str(), "checkbox" | "switch") {
         for key in ["checked", "default"] {

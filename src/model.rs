@@ -1157,6 +1157,9 @@ pub enum Element {
         /// siblings share the remaining space.
         #[serde(default)]
         width: Option<Dimension>,
+        /// Relative share of spare row width or column height.
+        #[serde(default)]
+        flex: u16,
         #[serde(default = "default_padding")]
         padding: u16,
         #[serde(default)]
@@ -1277,6 +1280,8 @@ pub enum Element {
         #[serde(default)]
         selected: usize,
         #[serde(default)]
+        default: Option<usize>,
+        #[serde(default)]
         navigation: OptionNavigation,
         #[serde(default)]
         activation: RadioActivation,
@@ -1286,6 +1291,8 @@ pub enum Element {
         start_unselected: bool,
         #[serde(default)]
         style: StyleSpec,
+        #[serde(flatten)]
+        meta: ControlMeta,
     },
     Text {
         id: String,
@@ -1320,9 +1327,13 @@ pub enum Element {
         #[serde(default)]
         selected: usize,
         #[serde(default)]
+        default: Option<usize>,
+        #[serde(default)]
         navigation: OptionNavigation,
         #[serde(default)]
         style: StyleSpec,
+        #[serde(flatten)]
+        meta: ControlMeta,
     },
     /// Aligned, selectable table with a header row.
     Table {
@@ -1335,6 +1346,8 @@ pub enum Element {
         rows: Vec<TableRow>,
         #[serde(default)]
         selected: usize,
+        #[serde(default)]
+        default: Option<usize>,
         /// Maximum number of visible data rows.
         #[serde(default)]
         height: Option<u16>,
@@ -1357,6 +1370,8 @@ pub enum Element {
         padding: Spacing,
         #[serde(default)]
         style: StyleSpec,
+        #[serde(flatten)]
+        meta: ControlMeta,
     },
     Slider {
         id: String,
@@ -1371,7 +1386,11 @@ pub enum Element {
         #[serde(default)]
         value: Option<i64>,
         #[serde(default)]
+        default: Option<i64>,
+        #[serde(default)]
         style: StyleSpec,
+        #[serde(flatten)]
+        meta: ControlMeta,
     },
     Number {
         id: String,
@@ -1631,11 +1650,32 @@ impl Dialog {
                         return Err(format!("button focus target {id:?} does not exist"));
                     }
                 }
+                ButtonAction::SubmitSection(id) => {
+                    if !box_ids.contains(id) {
+                        return Err(format!("button submit target {id:?} does not exist"));
+                    }
+                }
+                ButtonAction::Toggle(id) => {
+                    if !is_boolean_control(&self.children, id) {
+                        return Err(format!(
+                            "button toggle target {id:?} is not a checkbox or switch"
+                        ));
+                    }
+                }
                 _ => {}
             }
         }
         Ok(())
     }
+}
+
+fn is_boolean_control(elements: &[Element], id: &str) -> bool {
+    elements.iter().any(|element| match element {
+        Element::Checkbox { id: control_id, .. } => control_id == id,
+        _ => element
+            .children()
+            .is_some_and(|children| is_boolean_control(children, id)),
+    })
 }
 
 fn collect_ids_and_boxes(
@@ -1697,26 +1737,48 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
         }
 
         match element {
-            Element::Box { id, search, .. } if *search != SearchMode::None => {
-                let id = id
-                    .as_deref()
-                    .filter(|id| !id.trim().is_empty())
-                    .ok_or_else(|| "searchable boxes must have a non-empty id".to_owned())?;
-                let search_id = format!("__ratl_search_{id}");
-                if !ids.insert(search_id.clone()) {
-                    return Err(format!("duplicate search control id {search_id:?}"));
+            Element::Box {
+                id,
+                search,
+                height,
+                width,
+                overflow,
+                ..
+            } => {
+                if *height == Some(0) {
+                    return Err("box height must be greater than zero".to_owned());
+                }
+                if matches!(width, Some(Dimension::Cells(0))) {
+                    return Err("box width must be greater than zero".to_owned());
+                }
+                if *overflow == Overflow::Scroll && id.is_none() {
+                    return Err("scrollable boxes need an id".to_owned());
+                }
+                if *search == SearchMode::None {
+                    // Search-specific IDs are only introduced for searchable boxes.
+                } else {
+                    let id = id
+                        .as_deref()
+                        .filter(|id| !id.trim().is_empty())
+                        .ok_or_else(|| "searchable boxes must have a non-empty id".to_owned())?;
+                    let search_id = format!("__ratl_search_{id}");
+                    if !ids.insert(search_id.clone()) {
+                        return Err(format!("duplicate search control id {search_id:?}"));
+                    }
                 }
             }
             Element::Radio {
                 id,
                 options,
                 selected,
+                default,
                 ..
             }
             | Element::Select {
                 id,
                 options,
                 selected,
+                default,
                 ..
             } => {
                 if options.is_empty() {
@@ -1728,12 +1790,18 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
                         options.len()
                     ));
                 }
+                if default.is_some_and(|index| index >= options.len()) {
+                    return Err(format!(
+                        "control {id:?} has a default index outside its option list"
+                    ));
+                }
             }
             Element::Table {
                 id,
                 headers,
                 rows,
                 selected,
+                default,
                 height,
                 align,
                 ..
@@ -1766,11 +1834,19 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
                         rows.len()
                     ));
                 }
+                if default.is_some_and(|index| !rows.is_empty() && index >= rows.len()) {
+                    return Err(format!(
+                        "table {id:?} default index is outside its row list"
+                    ));
+                }
             }
             Element::Text {
                 id,
                 value,
                 max_length,
+                min_length,
+                pattern,
+                meta,
                 ..
             } => {
                 if *max_length == Some(0) {
@@ -1783,6 +1859,55 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
                         "text control {id:?} has a value longer than max_length {max_length}"
                     ));
                 }
+                if let Some(default) = meta.default.as_ref().and_then(Value::as_str)
+                    && max_length.is_some_and(|max_length| default.chars().count() > max_length)
+                {
+                    return Err(format!(
+                        "text control {id:?} default is longer than max_length"
+                    ));
+                }
+                if let Some(min_length) = min_length
+                    && *min_length == 0
+                {
+                    return Err(format!("text control {id:?} has min_length 0"));
+                }
+                if let Some(pattern) = pattern {
+                    regex::Regex::new(pattern).map_err(|error| {
+                        format!("text control {id:?} has an invalid pattern: {error}")
+                    })?;
+                }
+            }
+            Element::Number {
+                id,
+                value,
+                min,
+                max,
+                step,
+                pattern,
+                default,
+                ..
+            } => {
+                if *step == 0 {
+                    return Err(format!("number control {id:?} has step 0"));
+                }
+                if min.zip(*max).is_some_and(|(min, max)| min > max) {
+                    return Err(format!("number control {id:?} has min greater than max"));
+                }
+                if min.is_some_and(|min| *value < min) || max.is_some_and(|max| *value > max) {
+                    return Err(format!("number control {id:?} value is outside its bounds"));
+                }
+                if default.is_some_and(|value| {
+                    min.is_some_and(|min| value < min) || max.is_some_and(|max| value > max)
+                }) {
+                    return Err(format!(
+                        "number control {id:?} default is outside its bounds"
+                    ));
+                }
+                if let Some(pattern) = pattern {
+                    regex::Regex::new(pattern).map_err(|error| {
+                        format!("number control {id:?} has an invalid pattern: {error}")
+                    })?;
+                }
             }
             Element::Slider {
                 id,
@@ -1790,6 +1915,7 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
                 max,
                 step,
                 value,
+                default,
                 ..
             } => {
                 if min > max {
@@ -1804,6 +1930,9 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
                     return Err(format!(
                         "slider {id:?} value {value} is outside {min}..={max}"
                     ));
+                }
+                if default.is_some_and(|value| value < *min || value > *max) {
+                    return Err(format!("slider {id:?} default is outside {min}..={max}"));
                 }
             }
             Element::Image {

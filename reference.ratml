@@ -18,8 +18,29 @@
     <fieldset title="Controls and values">
         <label>Interactive elements use unique IDs. Text and file inputs return strings; number and slider inputs return numbers; checkbox and switch controls return booleans.</label>
         <label>Radio and select controls return the selected option value as a string. Tables return their selected row value.</label>
-        <label>Controls support defaults, read-only and disabled states, required values, descriptions, placeholders, help text, and conditional visibility or availability.</label>
-        <label>Validation attributes include required, min-length, max-length, pattern, min, max, and step.</label>
+        <label>Controls support defaults distinct from initial values, read-only and disabled states, required values, descriptions, placeholders, help text, and conditional visibility or availability.</label>
+        <label>Validation runs on submit. Text patterns use regular expressions; min-length and max-length count Unicode characters. Number fields enforce min, max, and step.</label>
+        <label>Dates use YYYY-MM-DD and a clickable calendar. Time values use HH:MM or HH:MM:SS with arrow-key segment adjustment. Color values use #RRGGBB.</label>
+    </fieldset>
+
+    <fieldset title="Input element examples">
+        <password id="example-password" label="Password" min-length="8" required="true"/>
+        <number id="example-port" label="Port" min="1" max="65535" step="1" value="8080"/>
+        <textarea id="example-notes" label="Notes" rows="4" placeholder="Write a note"/>
+        <switch id="example-switch" label="Compact toggle" checked="true"/>
+        <file id="example-file" label="Config path"/>
+        <date id="example-date" label="Date" value="2026-12-25"/>
+        <time id="example-time" label="Time" value="07:30"/>
+        <color id="example-color" label="Color" value="#82AAFF"/>
+        <progress label="Progress" value="45" max="100"/>
+    </fieldset>
+
+    <fieldset title="Conditional fieldset">
+        <checkbox id="example-advanced" label="Show advanced settings"/>
+        <box title="Advanced" visible-when="example-advanced">
+            <text id="example-config" label="Config path" required-when="example-advanced"/>
+            <checkbox id="example-debug" label="Enable debugging" enabled-when="example-advanced"/>
+        </box>
     </fieldset>
 
     <fieldset title="Actions and navigation">
@@ -32,7 +53,7 @@
     <fieldset title="Command line and JSON">
         <label>ratl dialog.ratml opens a .ratml file. ratl --json settings.json opens a JSON dialog. Without a file, ratl reads ./ratl.ratml or a JSON object from stdin.</label>
         <label>Use --validate FILE to check a document and --output-format json to choose the result format.</label>
-        <label>Submitted output is an object containing action, button, and values. Values retain their types: strings, booleans, numbers, arrays, objects, or null.</label>
+        <label>Submitted output is an object containing action, button, and values. Text, file, date, time, color, and choice values are strings; switches and checkboxes are booleans; numbers and sliders are JSON numbers.</label>
     </fieldset>
 
     <spacer height="1"/>
