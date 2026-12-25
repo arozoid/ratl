@@ -31,8 +31,16 @@ pub enum ControlState {
         value: String,
         cursor: usize,
         max_length: Option<usize>,
+        multiline: bool,
+        readonly: bool,
     },
     Slider {
+        value: i64,
+        min: i64,
+        max: i64,
+        step: u32,
+    },
+    Number {
         value: i64,
         min: i64,
         max: i64,
@@ -49,6 +57,7 @@ impl ControlState {
                 .map_or(Value::Null, |option| Value::String(option.value.clone())),
             Self::Text { value, .. } => Value::String(value.clone()),
             Self::Slider { value, .. } => Value::from(*value),
+            Self::Number { value, .. } => Value::from(*value),
         }
     }
 }
@@ -174,12 +183,7 @@ impl App {
         collect_state(&dialog.children, &mut states, &mut focusables);
         let mut search_scopes = HashMap::new();
         let mut search_ids = Vec::new();
-        collect_search_scopes(
-            &dialog.children,
-            None,
-            &mut search_scopes,
-            &mut search_ids,
-        );
+        collect_search_scopes(&dialog.children, None, &mut search_scopes, &mut search_ids);
         let mut radio_focus = HashMap::new();
         let mut radio_activation = HashMap::new();
         let mut option_navigation = HashMap::new();
@@ -273,8 +277,7 @@ impl App {
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             && self.dialog.search_shortcut.as_deref() == Some(character.to_string().as_str())
             && !matches!(
-                self.focused_control()
-                    .and_then(|id| self.state(id)),
+                self.focused_control().and_then(|id| self.state(id)),
                 Some(ControlState::Text { .. })
             )
             && self.focus_search()
@@ -295,6 +298,16 @@ impl App {
                 return KeyAction::Continue;
             }
             KeyCode::Enter => {
+                if matches!(
+                    self.focused_control().and_then(|id| self.state(id)),
+                    Some(ControlState::Text {
+                        multiline: true,
+                        ..
+                    })
+                ) {
+                    self.edit_text(|text| text.insert('\n'));
+                    return KeyAction::Continue;
+                }
                 return self.activate_focused();
             }
             KeyCode::Up => {
@@ -457,7 +470,9 @@ impl App {
         };
 
         if let Some(open) = &self.menu
-            && !open.area.contains(ratatui::layout::Position::new(column, row))
+            && !open
+                .area
+                .contains(ratatui::layout::Position::new(column, row))
         {
             self.menu = None;
         }
@@ -483,7 +498,9 @@ impl App {
                 if mouse_button != MouseButton::Left {
                     return KeyAction::Continue;
                 }
-                KeyAction::Finish(self.finish(OutcomeAction::Submit, Some(format!("__graph:{id}:{value}"))))
+                KeyAction::Finish(
+                    self.finish(OutcomeAction::Submit, Some(format!("__graph:{id}:{value}"))),
+                )
             }
             MouseTarget::Button(index) => {
                 if let Some(position) = self
@@ -499,9 +516,7 @@ impl App {
                 if mouse_button == MouseButton::Right && button.menu.is_empty() {
                     return KeyAction::Continue;
                 }
-                if !button.menu.is_empty()
-                    && button.dropdown_on.opens_on(mouse_button)
-                {
+                if !button.menu.is_empty() && button.dropdown_on.opens_on(mouse_button) {
                     return self.open_menu(index);
                 }
                 self.activate_button(index)
@@ -551,8 +566,7 @@ impl App {
                     // the numeric editor instead of nudging the track value.
                     let now = Instant::now();
                     let double = self.last_slider_click.as_ref().is_some_and(|click| {
-                        click.id == id
-                            && now.duration_since(click.at) < Duration::from_millis(400)
+                        click.id == id && now.duration_since(click.at) < Duration::from_millis(400)
                     });
                     self.last_slider_click = Some(SliderClick {
                         id: id.clone(),
@@ -562,11 +576,7 @@ impl App {
                         self.begin_slider_edit(&id);
                         return KeyAction::Continue;
                     }
-                    if self
-                        .slider_edit
-                        .as_ref()
-                        .is_some_and(|edit| edit.id == id)
-                    {
+                    if self.slider_edit.as_ref().is_some_and(|edit| edit.id == id) {
                         return KeyAction::Continue;
                     }
                 } else {
@@ -604,6 +614,7 @@ impl App {
                         let snapped = min + (raw - min) / step * step;
                         *value = snapped.clamp(min, max) as i64;
                     }
+                    Some(ControlState::Number { .. }) => {}
                     None => {}
                 }
                 KeyAction::Continue
@@ -626,16 +637,12 @@ impl App {
                     .contains(ratatui::layout::Position::new(column, row))
             })
             .and_then(|region| match &region.target {
-                MouseTarget::ChoiceOption { id, .. } | MouseTarget::Control(id) => {
-                    Some(id.clone())
-                }
+                MouseTarget::ChoiceOption { id, .. } | MouseTarget::Control(id) => Some(id.clone()),
                 MouseTarget::Button(_)
                 | MouseTarget::MenuItem { .. }
                 | MouseTarget::GraphItem { .. } => None,
             })
-            .filter(|id| {
-                matches!(self.states.get(id), Some(ControlState::Choice { .. }))
-            });
+            .filter(|id| matches!(self.states.get(id), Some(ControlState::Choice { .. })));
         let from_pointer = hovered.is_some();
         let choice_id = hovered.or_else(|| {
             self.focused_control()
@@ -695,13 +702,9 @@ impl App {
     fn activate_focused(&mut self) -> KeyAction {
         match self.focusables.get(self.focus).cloned() {
             Some(FocusTarget::Button(index)) if self.dialog.enter_submits => {
-                let opens_menu = self
-                    .dialog
-                    .buttons
-                    .get(index)
-                    .is_some_and(|button| {
-                        !button.menu.is_empty() && button.dropdown_on.keyboard_enter_opens()
-                    });
+                let opens_menu = self.dialog.buttons.get(index).is_some_and(|button| {
+                    !button.menu.is_empty() && button.dropdown_on.keyboard_enter_opens()
+                });
                 if opens_menu {
                     self.open_menu(index)
                 } else {
@@ -710,7 +713,10 @@ impl App {
             }
             Some(FocusTarget::Button(_)) => KeyAction::Continue,
             Some(FocusTarget::Control(id))
-                if matches!(self.states.get(&id), Some(ControlState::Slider { .. })) =>
+                if matches!(
+                    self.states.get(&id),
+                    Some(ControlState::Slider { .. } | ControlState::Number { .. })
+                ) =>
             {
                 // Enter on a slider opens its numeric value editor; pressing
                 // Enter again applies the typed number.
@@ -794,6 +800,35 @@ impl App {
                     self.manual_scroll = false;
                 }
                 KeyAction::Continue
+            }
+            ButtonAction::FocusNext => {
+                if !self.focusables.is_empty() {
+                    self.focus = (self.focus + 1) % self.focusables.len();
+                }
+                KeyAction::Continue
+            }
+            ButtonAction::FocusPrevious => {
+                if !self.focusables.is_empty() {
+                    self.focus = (self.focus + self.focusables.len() - 1) % self.focusables.len();
+                }
+                KeyAction::Continue
+            }
+            ButtonAction::Toggle(id) => {
+                if let Some(ControlState::Bool(value)) = self.states.get_mut(&id) {
+                    *value = !*value;
+                }
+                KeyAction::Continue
+            }
+            ButtonAction::SubmitSection(id) => {
+                let mut outcome = self.finish(OutcomeAction::Submit, Some(format!("section:{id}")));
+                let mut section_ids = Vec::new();
+                if let Some(Element::Box { children, .. }) =
+                    Self::find_box_element(&self.dialog.children, &id)
+                {
+                    collect_control_ids(children, &mut section_ids);
+                }
+                outcome.values.retain(|key, _| section_ids.contains(key));
+                KeyAction::Finish(outcome)
             }
         }
     }
@@ -1057,7 +1092,11 @@ impl App {
                 }
                 if !matches!(
                     self.states.get(&id),
-                    Some(ControlState::Slider { .. } | ControlState::Text { .. })
+                    Some(
+                        ControlState::Slider { .. }
+                            | ControlState::Number { .. }
+                            | ControlState::Text { .. }
+                    )
                 ) {
                     self.move_focus(delta);
                     return;
@@ -1069,6 +1108,19 @@ impl App {
                         max,
                         step,
                         ..
+                    }) => {
+                        let next = if delta < 0 {
+                            value.saturating_sub(i64::from(*step))
+                        } else {
+                            value.saturating_add(i64::from(*step))
+                        };
+                        *value = next.clamp(*min, *max);
+                    }
+                    Some(ControlState::Number {
+                        value,
+                        min,
+                        max,
+                        step,
                     }) => {
                         let next = if delta < 0 {
                             value.saturating_sub(i64::from(*step))
@@ -1124,7 +1176,10 @@ impl App {
                 *selected = if home {
                     order.first().copied().unwrap_or(0)
                 } else {
-                    order.last().copied().unwrap_or(options.len().saturating_sub(1))
+                    order
+                        .last()
+                        .copied()
+                        .unwrap_or(options.len().saturating_sub(1))
                 };
             }
             Some(ControlState::Slider {
@@ -1237,7 +1292,10 @@ impl App {
     }
 
     fn begin_slider_edit(&mut self, id: &str) {
-        if !matches!(self.states.get(id), Some(ControlState::Slider { .. })) {
+        if !matches!(
+            self.states.get(id),
+            Some(ControlState::Slider { .. } | ControlState::Number { .. })
+        ) {
             return;
         }
         // Start from an empty buffer so typing a fresh number replaces the
@@ -1314,12 +1372,18 @@ impl App {
         let Some(edit) = self.slider_edit.take() else {
             return;
         };
-        if let Ok(parsed) = edit.buffer.trim().parse::<i64>()
-            && let Some(ControlState::Slider {
-                value, min, max, ..
-            }) = self.states.get_mut(&edit.id)
-        {
-            *value = parsed.clamp(*min, *max);
+        if let Ok(parsed) = edit.buffer.trim().parse::<i64>() {
+            match self.states.get_mut(&edit.id) {
+                Some(ControlState::Slider {
+                    value, min, max, ..
+                })
+                | Some(ControlState::Number {
+                    value, min, max, ..
+                }) => {
+                    *value = parsed.clamp(*min, *max);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1331,10 +1395,15 @@ impl App {
             value,
             cursor,
             max_length,
+            readonly,
+            ..
         }) = self.states.get_mut(&id)
         else {
             return;
         };
+        if *readonly {
+            return;
+        }
         let mut text = TextEdit {
             value,
             cursor,
@@ -1497,6 +1566,11 @@ fn collect_radios(
             id,
             navigation: option_navigation,
             ..
+        }
+        | Element::Table {
+            id,
+            navigation: option_navigation,
+            ..
         } = element
         {
             option_navigations.insert(id.clone(), *option_navigation);
@@ -1574,12 +1648,21 @@ fn collect_state(
                         value: String::new(),
                         cursor: 0,
                         max_length: Some(128),
+                        multiline: false,
+                        readonly: false,
                     },
                 );
                 focusables.push(FocusTarget::Control(search_id));
             }
-            Element::Checkbox { id, checked, .. } => {
-                states.insert(id.clone(), ControlState::Bool(*checked));
+            Element::Checkbox {
+                id, checked, meta, ..
+            } => {
+                let checked = meta
+                    .default
+                    .as_ref()
+                    .and_then(Value::as_bool)
+                    .unwrap_or(*checked);
+                states.insert(id.clone(), ControlState::Bool(checked));
                 focusables.push(FocusTarget::Control(id.clone()));
             }
             Element::Radio {
@@ -1608,18 +1691,38 @@ fn collect_state(
                 );
                 focusables.push(FocusTarget::Control(id.clone()));
             }
+            Element::Table { id, selected, .. } => {
+                let options = element.table_options().unwrap_or_default();
+                states.insert(
+                    id.clone(),
+                    ControlState::Choice {
+                        options,
+                        selected: *selected,
+                    },
+                );
+                focusables.push(FocusTarget::Control(id.clone()));
+            }
             Element::Text {
                 id,
                 value,
                 max_length,
+                kind,
+                meta,
                 ..
             } => {
+                let value = meta
+                    .default
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .unwrap_or(value);
                 states.insert(
                     id.clone(),
                     ControlState::Text {
-                        value: value.clone(),
+                        value: value.to_owned(),
                         cursor: value.chars().count(),
                         max_length: *max_length,
+                        multiline: *kind == crate::model::TextKind::Textarea,
+                        readonly: meta.readonly || meta.disabled,
                     },
                 );
                 focusables.push(FocusTarget::Control(id.clone()));
@@ -1638,6 +1741,28 @@ fn collect_state(
                         value: value.unwrap_or(*min),
                         min: *min,
                         max: *max,
+                        step: *step,
+                    },
+                );
+                focusables.push(FocusTarget::Control(id.clone()));
+            }
+            Element::Number {
+                id,
+                value,
+                default,
+                min,
+                max,
+                step,
+                ..
+            } => {
+                states.insert(
+                    id.clone(),
+                    ControlState::Number {
+                        value: default
+                            .unwrap_or(*value)
+                            .clamp(min.unwrap_or(i64::MIN), max.unwrap_or(i64::MAX)),
+                        min: min.unwrap_or(i64::MIN),
+                        max: max.unwrap_or(i64::MAX),
                         step: *step,
                     },
                 );
@@ -2130,21 +2255,44 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new(dialog).unwrap();
-        app.states.insert("name".into(), ControlState::Text {
-            value: "Grace".into(), cursor: 5, max_length: None,
-        });
+        app.states.insert(
+            "name".into(),
+            ControlState::Text {
+                value: "Grace".into(),
+                cursor: 5,
+                max_length: None,
+            },
+        );
         app.states.insert("loud".into(), ControlState::Bool(true));
-        app.states.insert("mode".into(), ControlState::Choice {
-            options: vec![
-                ChoiceOption { label: "a".into(), value: "a".into() },
-                ChoiceOption { label: "b".into(), value: "b".into() },
-            ],
-            selected: 1,
-        });
+        app.states.insert(
+            "mode".into(),
+            ControlState::Choice {
+                options: vec![
+                    ChoiceOption {
+                        label: "a".into(),
+                        value: "a".into(),
+                    },
+                    ChoiceOption {
+                        label: "b".into(),
+                        value: "b".into(),
+                    },
+                ],
+                selected: 1,
+            },
+        );
         assert!(matches!(app.activate_button(0), KeyAction::Continue));
-        assert_eq!(app.state("name").map(ControlState::to_json), Some(Value::String("Ada".into())));
-        assert_eq!(app.state("loud").map(ControlState::to_json), Some(Value::Bool(false)));
-        assert_eq!(app.state("mode").map(ControlState::to_json), Some(Value::String("a".into())));
+        assert_eq!(
+            app.state("name").map(ControlState::to_json),
+            Some(Value::String("Ada".into()))
+        );
+        assert_eq!(
+            app.state("loud").map(ControlState::to_json),
+            Some(Value::Bool(false))
+        );
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("a".into()))
+        );
     }
 
     #[test]
@@ -2164,24 +2312,52 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new(dialog).unwrap();
-        app.states.insert("name".into(), ControlState::Text {
-            value: "Grace".into(), cursor: 5, max_length: None,
-        });
-        app.states.insert("note".into(), ControlState::Text {
-            value: "changed".into(), cursor: 7, max_length: None,
-        });
-        app.states.insert("mode".into(), ControlState::Choice {
-            options: vec![
-                ChoiceOption { label: "a".into(), value: "a".into() },
-                ChoiceOption { label: "b".into(), value: "b".into() },
-            ],
-            selected: 1,
-        });
+        app.states.insert(
+            "name".into(),
+            ControlState::Text {
+                value: "Grace".into(),
+                cursor: 5,
+                max_length: None,
+            },
+        );
+        app.states.insert(
+            "note".into(),
+            ControlState::Text {
+                value: "changed".into(),
+                cursor: 7,
+                max_length: None,
+            },
+        );
+        app.states.insert(
+            "mode".into(),
+            ControlState::Choice {
+                options: vec![
+                    ChoiceOption {
+                        label: "a".into(),
+                        value: "a".into(),
+                    },
+                    ChoiceOption {
+                        label: "b".into(),
+                        value: "b".into(),
+                    },
+                ],
+                selected: 1,
+            },
+        );
         app.activate_button(0);
-        assert_eq!(app.state("name").map(ControlState::to_json), Some(Value::String("Ada".into())));
-        assert_eq!(app.state("note").map(ControlState::to_json), Some(Value::String("changed".into())));
+        assert_eq!(
+            app.state("name").map(ControlState::to_json),
+            Some(Value::String("Ada".into()))
+        );
+        assert_eq!(
+            app.state("note").map(ControlState::to_json),
+            Some(Value::String("changed".into()))
+        );
         app.activate_button(1);
-        assert_eq!(app.state("mode").map(ControlState::to_json), Some(Value::String("a".into())));
+        assert_eq!(
+            app.state("mode").map(ControlState::to_json),
+            Some(Value::String("a".into()))
+        );
     }
 
     #[test]
@@ -2201,14 +2377,28 @@ mod tests {
         .unwrap();
         let mut app = App::new(dialog).unwrap();
         for id in ["a", "b", "outside"] {
-            app.states.insert(id.into(), ControlState::Text {
-                value: "edited".into(), cursor: 6, max_length: None,
-            });
+            app.states.insert(
+                id.into(),
+                ControlState::Text {
+                    value: "edited".into(),
+                    cursor: 6,
+                    max_length: None,
+                },
+            );
         }
         app.activate_button(0);
-        assert_eq!(app.state("a").map(ControlState::to_json), Some(Value::String("default".into())));
-        assert_eq!(app.state("b").map(ControlState::to_json), Some(Value::String("default".into())));
-        assert_eq!(app.state("outside").map(ControlState::to_json), Some(Value::String("edited".into())));
+        assert_eq!(
+            app.state("a").map(ControlState::to_json),
+            Some(Value::String("default".into()))
+        );
+        assert_eq!(
+            app.state("b").map(ControlState::to_json),
+            Some(Value::String("default".into()))
+        );
+        assert_eq!(
+            app.state("outside").map(ControlState::to_json),
+            Some(Value::String("edited".into()))
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod app;
 mod graphs;
 mod model;
+mod ratml;
 mod ui;
 
 use std::fs::OpenOptions;
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use crossterm::event::{self, Event, KeyEventKind, MouseButton, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -24,30 +25,39 @@ use serde_json::json;
 use app::{App, KeyAction, Outcome, OutcomeAction};
 use model::{Dialog, control_count};
 
-const DEFAULT_FILE: &str = "ratl.yaml";
+const DEFAULT_FILE: &str = "ratl.ratml";
 
 #[derive(Debug, Parser)]
 #[command(
     name = "ratl",
     version,
     about = "Declarative terminal dialogs powered by ratatui",
-    long_about = "Read a YAML dialog description, display it in the terminal, and print the result as JSON.\n\nIf FILE is omitted, ratl looks for ./ratl.yaml, then reads YAML from stdin when stdin is not a terminal."
+    long_about = "Read a .ratml dialog description, display it in the terminal, and print the result as JSON.\n\nIf FILE is omitted, ratl looks for ./ratl.ratml, then reads a .ratml or JSON object from stdin when stdin is not a terminal."
 )]
 struct Cli {
-    /// YAML dialog file to load ("-" reads stdin)
+    /// .ratml dialog file to load ("-" reads stdin)
     file: Option<PathBuf>,
 
-    /// Inline YAML dialog document
-    #[arg(long, value_name = "YAML", conflicts_with = "file")]
-    yaml: Option<String>,
+    /// JSON dialog file to load
+    #[arg(long, value_name = "FILE", conflicts_with = "file")]
+    json: Option<PathBuf>,
 
     /// Validate the document and report a summary without opening the TUI
     #[arg(long)]
     validate: bool,
 
-    /// Print the YAML field reference for dialog files
+    /// Open the scrollable .ratml reference page
     #[arg(long)]
     schema: bool,
+
+    /// Output format for submitted values
+    #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+    output_format: OutputFormat,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum OutputFormat {
+    Json,
 }
 
 fn main() -> ExitCode {
@@ -64,7 +74,9 @@ fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
 
     if cli.schema {
-        println!("{}", include_str!("../schema.yaml"));
+        let mut dialog = parse_dialog(include_str!("../reference.ratml"))?;
+        dialog.base_dir = std::env::current_dir().ok();
+        let _ = run_tui(dialog)?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -84,7 +96,9 @@ fn run() -> Result<ExitCode> {
     }
 
     let outcome = run_tui(dialog)?;
-    println!("{}", serde_json::to_string(&outcome.to_json())?);
+    match cli.output_format {
+        OutputFormat::Json => println!("{}", serde_json::to_string(&outcome.to_json())?),
+    }
     Ok(match outcome.action {
         OutcomeAction::Submit => ExitCode::SUCCESS,
         OutcomeAction::Cancel => ExitCode::from(1),
@@ -92,13 +106,20 @@ fn run() -> Result<ExitCode> {
 }
 
 fn load_dialog(cli: &Cli) -> Result<Dialog> {
-    if let Some(yaml) = &cli.yaml {
-        let mut dialog = parse_dialog(yaml)?;
-        dialog.base_dir = std::env::current_dir().ok();
+    if let Some(path) = &cli.json {
+        let raw = read_dialog_file(path)?;
+        let mut dialog = serde_json::from_str::<Dialog>(&raw).context("invalid JSON dialog")?;
+        dialog.base_dir = dialog_base_dir(path);
         return Ok(dialog);
     }
 
     if let Some(file) = &cli.file {
+        if file
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            bail!("JSON dialog files need the --json FILE option");
+        }
         let raw = read_dialog_file(file)?;
         let mut dialog = parse_dialog(&raw)?;
         dialog.base_dir = dialog_base_dir(file);
@@ -117,13 +138,13 @@ fn load_dialog(cli: &Cli) -> Result<Dialog> {
         let mut buffer = String::new();
         io::stdin()
             .read_to_string(&mut buffer)
-            .context("failed to read dialog YAML from stdin")?;
+            .context("failed to read RatML dialog from stdin")?;
         let mut dialog = parse_dialog(&buffer)?;
         dialog.base_dir = std::env::current_dir().ok();
         return Ok(dialog);
     }
 
-    bail!("no dialog file given; pass a YAML file, use --yaml, or create {DEFAULT_FILE}");
+    bail!("no dialog file given; pass a .ratml file, use --json FILE, or create {DEFAULT_FILE}");
 }
 
 fn dialog_base_dir(path: &Path) -> Option<PathBuf> {
@@ -139,7 +160,14 @@ fn dialog_base_dir(path: &Path) -> Option<PathBuf> {
 }
 
 fn parse_dialog(raw: &str) -> Result<Dialog> {
-    serde_yaml::from_str::<Dialog>(raw).context("invalid dialog YAML")
+    let raw = raw.trim_start_matches('\u{feff}').trim_start();
+    if raw.starts_with('<') {
+        ratml::parse_dialog(raw)
+    } else if raw.starts_with('{') {
+        serde_json::from_str::<Dialog>(raw).context("invalid dialog JSON")
+    } else {
+        bail!("expected a .ratml XML document or a JSON dialog object")
+    }
 }
 
 fn read_dialog_file(path: &Path) -> Result<String> {
@@ -147,14 +175,14 @@ fn read_dialog_file(path: &Path) -> Result<String> {
         let mut buffer = String::new();
         io::stdin()
             .read_to_string(&mut buffer)
-            .context("failed to read dialog YAML from stdin")?;
+            .context("failed to read RatML dialog from stdin")?;
         return Ok(buffer);
     }
     std::fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
 }
 
 fn run_tui(dialog: Dialog) -> Result<Outcome> {
-    // The dialog YAML may arrive on stdin (`cat dialog.yaml | ratl`), so stdin
+    // Dialog source may arrive on stdin (`cat dialog.ratml | ratl`), so stdin
     // does not have to be the terminal. Key events and raw mode come from the
     // controlling terminal (/dev/tty), which crossterm opens itself. Only fail
     // when there is no terminal at all (cron, a bare SSH command, CI).
@@ -216,7 +244,7 @@ fn has_controlling_terminal() -> bool {
 // The UI normally goes to stdout. When stdout is redirected or captured (for
 // example `result=$(ratl ...)`), draw on the controlling terminal instead so
 // the JSON result can still be written to stdout. stdin may be a pipe (the
-// dialog YAML); key events come from the controlling terminal.
+// dialog source); key events come from the controlling terminal.
 fn terminal_output() -> Result<Box<dyn Write>> {
     if io::stdout().is_terminal() {
         return Ok(Box::new(io::stdout()));

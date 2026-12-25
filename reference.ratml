@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ratl title=".ratml reference" width="88%" min-width="60" max-width="112" padding="1" gap="1">
+    <label bold="true">ratl dialog reference</label>
+    <label dim="true">This scrollable page is itself a .ratml dialog. Use Page Up/Page Down or the mouse wheel to browse.</label>
+
+    <fieldset title="Document and layout">
+        <label>&lt;ratl&gt; accepts title, width, min-width, max-width, padding, fullscreen, enter-submits, gap, buttons-align, initial-focus, and search-shortcut.</label>
+        <label>Use nested &lt;box&gt;, &lt;row&gt;, &lt;column&gt;, and &lt;grid&gt; elements. Set width, height, align, justify, wrap, flex, overflow, and visibility to control placement.</label>
+        <label>Common display elements: &lt;label&gt;, &lt;separator/&gt;, &lt;spacer/&gt;, &lt;image/&gt;, &lt;shape-graph&gt;, &lt;bar-graph&gt;, &lt;line-graph&gt;, and &lt;table&gt;.</label>
+    </fieldset>
+
+    <fieldset title="Appearance">
+        <label>Use &lt;theme&gt; with &lt;color name="accent" value="#a6e3a1"/&gt; and &lt;symbols&gt; with &lt;symbol name="checkbox-checked" value="●"/&gt;.</label>
+        <label>Set foreground and background colors, border glyphs and sides, and padding or margins on containers and tables.</label>
+        <label>Controls support fg, bg, bold, italic, underlined, and dim style attributes.</label>
+    </fieldset>
+
+    <fieldset title="Controls and values">
+        <label>Interactive elements use unique IDs. Text and file inputs return strings; number and slider inputs return numbers; checkbox and switch controls return booleans.</label>
+        <label>Radio and select controls return the selected option value as a string. Tables return their selected row value.</label>
+        <label>Controls support defaults, read-only and disabled states, required values, descriptions, placeholders, help text, and conditional visibility or availability.</label>
+        <label>Validation attributes include required, min-length, max-length, pattern, min, max, and step.</label>
+    </fieldset>
+
+    <fieldset title="Actions and navigation">
+        <label>&lt;buttons&gt; contains &lt;button action="submit"&gt;Save&lt;/button&gt; elements. Actions include submit, cancel, reset, reset:id, reset_box:id, focus:id, focus-next, focus-previous, submit:id, and toggle:id.</label>
+        <label>Buttons can contain &lt;menu&gt; with &lt;item label="..." value="..."/&gt; entries.</label>
+        <label>Keyboard: Tab/Shift+Tab moves focus, arrows change values or focus, Space toggles, Enter activates, Esc cancels, and Page Up/Page Down scroll.</label>
+        <label>Mouse: click controls and buttons, scroll long dialogs, and double-click sliders to type a value.</label>
+    </fieldset>
+
+    <fieldset title="Command line and JSON">
+        <label>ratl dialog.ratml opens a .ratml file. ratl --json settings.json opens a JSON dialog. Without a file, ratl reads ./ratl.ratml or a JSON object from stdin.</label>
+        <label>Use --validate FILE to check a document and --output-format json to choose the result format.</label>
+        <label>Submitted output is an object containing action, button, and values. Values retain their types: strings, booleans, numbers, arrays, objects, or null.</label>
+    </fieldset>
+
+    <spacer height="1"/>
+    <buttons>
+        <button id="close" action="cancel" kind="primary">Close reference</button>
+    </buttons>
+</ratl>

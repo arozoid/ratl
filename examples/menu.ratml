@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ratl title="Settings" width="80%" min-width="60" max-width="96" padding="1" gap="1" buttons-align="right">
+    <theme preset="dark"/>
+    <row gap="1">
+        <box title="Menu" width="24" padding="1" gap="0" bg="#111827">
+            <label bold="true">Categories</label>
+            <separator/>
+            <radio id="category">
+                <option>General</option>
+                <option>Appearance</option>
+                <option>Network</option>
+                <option>About</option>
+            </radio>
+        </box>
+        <box title="Appearance" padding="1" gap="1">
+            <label dim="true">Make it look nice with a compact RatML file.</label>
+            <grid columns="2" column-gap="2" row-gap="1">
+                <select id="theme-choice" label="Theme preset" selected="1">
+                    <option>forest</option>
+                    <option>dark</option>
+                    <option>catppuccin</option>
+                    <option>nord</option>
+                    <option>light</option>
+                    <option>mono</option>
+                </select>
+                <slider id="padding" label="Padding" min="0" max="4" value="1"/>
+                <checkbox id="animations" label="Animations" checked="true"/>
+                <checkbox id="compact" label="Compact mode"/>
+            </grid>
+            <spacer flex="1"/>
+            <label align="center" fg="#94a3b8" italic="true">Tip: combine row, column, and spacer for flexible layouts.</label>
+        </box>
+    </row>
+    <buttons>
+        <button id="cancel" action="cancel">Cancel</button>
+        <button id="save" action="submit" kind="primary">Save</button>
+    </buttons>
+</ratl>

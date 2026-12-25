@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ratl title="ratl demo"
+      width="80%"
+      min-width="60"
+      max-width="92"
+      padding="1">
+
+    <theme>
+        <color name="foreground" value="#cdd6f4"/>
+        <color name="background" value="#1e1e2e"/>
+        <color name="label" value="#cdd6f4"/>
+        <color name="muted" value="#6c7086"/>
+        <color name="border" value="#89b4fa"/>
+        <color name="title" value="#89b4fa"/>
+        <color name="accent" value="#a6e3a1"/>
+        <color name="focus-foreground" value="#1e1e2e"/>
+        <color name="focus-background" value="#89b4fa"/>
+        <color name="input-foreground" value="#cdd6f4"/>
+        <color name="input-background" value="#313244"/>
+        <color name="danger" value="#f38ba8"/>
+        <color name="error" value="#f38ba8"/>
+    </theme>
+
+    <label bold="true">A RatML-described form rendered entirely in the terminal.</label>
+
+    <box title="Profile" direction="column" padding="0" gap="0">
+        <text id="name" label="Name" value="Ada Lovelace" placeholder="Your name"/>
+        <row gap="2">
+            <text id="email" label="Email" value="ada@example.com"/>
+            <text id="handle" label="Handle" value="@ada" max-length="24"/>
+        </row>
+    </box>
+
+    <grid columns="2" column-gap="2">
+        <checkbox id="notifications" label="Desktop notifications" checked="true"/>
+        <checkbox id="autosave" label="Auto-save changes"/>
+        <select id="theme" label="Theme" selected="0">
+            <option>Catppuccin</option>
+            <option>Nord</option>
+            <option>Gruvbox</option>
+        </select>
+        <slider id="volume" label="Volume" min="0" max="100" step="5" value="60"/>
+    </grid>
+
+    <box title="Session" direction="column" padding="0" gap="0">
+        <radio id="mode" label="Startup mode" selected="0">
+            <option value="normal">Normal</option>
+            <option value="safe">Safe</option>
+            <option value="recovery">Recovery</option>
+        </radio>
+        <checkbox id="remember" label="Remember this choice"/>
+    </box>
+
+    <label dim="true">Tab/Shift-Tab moves focus · arrows change choices · Enter submits · Esc cancels</label>
+
+    <buttons>
+        <button id="reset" action="reset">Reset</button>
+        <button id="cancel" action="cancel">Cancel</button>
+        <button id="ok" action="submit" kind="primary">Save</button>
+    </buttons>
+</ratl>

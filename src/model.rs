@@ -150,6 +150,53 @@ pub struct StyleSpec {
     pub dim: Option<bool>,
 }
 
+/// Behavior and helper text shared by controls and grouping containers.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ControlMeta {
+    pub default: Option<Value>,
+    pub readonly: bool,
+    pub disabled: bool,
+    pub required: bool,
+    pub description: Option<String>,
+    pub tooltip: Option<String>,
+    pub help: Option<String>,
+    pub visible_when: Option<String>,
+    pub enabled_when: Option<String>,
+    pub required_when: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TextKind {
+    #[default]
+    Text,
+    Password,
+    Textarea,
+    File,
+    Date,
+    Time,
+    Color,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Overflow {
+    #[default]
+    Visible,
+    Clip,
+    Scroll,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    #[default]
+    Visible,
+    Hidden,
+    Collapsed,
+}
+
 impl StyleSpec {
     pub fn apply(&self, mut style: Style) -> Style {
         if let Some(color) = self.fg {
@@ -421,8 +468,9 @@ impl<'de> Deserialize<'de> for Theme {
             } => {
                 let base_name = preset.or(name);
                 let base = match base_name {
-                    Some(name) => Theme::preset(&name)
-                        .ok_or_else(|| D::Error::custom(format!("unknown theme preset {name:?}")))?,
+                    Some(name) => Theme::preset(&name).ok_or_else(|| {
+                        D::Error::custom(format!("unknown theme preset {name:?}"))
+                    })?,
                     None => Theme::default(),
                 };
                 Ok(Theme {
@@ -570,6 +618,59 @@ pub enum BorderStyle {
     None,
 }
 
+/// Per-side spacing. A scalar applies to every side; an object can override
+/// individual sides, for example `padding: {left: 1, right: 2}`.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(untagged)]
+pub enum Spacing {
+    #[default]
+    Zero,
+    Uniform(u16),
+    Sides(SpacingSides),
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpacingSides {
+    #[serde(default)]
+    pub top: u16,
+    #[serde(default)]
+    pub right: u16,
+    #[serde(default)]
+    pub bottom: u16,
+    #[serde(default)]
+    pub left: u16,
+}
+
+impl Spacing {
+    pub fn edges(self) -> SpacingSides {
+        match self {
+            Self::Zero => SpacingSides::default(),
+            Self::Uniform(value) => SpacingSides {
+                top: value,
+                right: value,
+                bottom: value,
+                left: value,
+            },
+            Self::Sides(sides) => sides,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableBorders {
+    #[default]
+    None,
+    All,
+    Horizontal,
+    Vertical,
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
 impl BorderStyle {
     pub fn as_ratatui(self) -> ratatui::widgets::BorderType {
         match self {
@@ -593,6 +694,10 @@ pub enum ButtonAction {
     ResetBox(String),
     /// Move keyboard focus to a control (`focus:<id>`).
     Focus(String),
+    FocusNext,
+    FocusPrevious,
+    SubmitSection(String),
+    Toggle(String),
 }
 
 impl Default for ButtonAction {
@@ -638,8 +743,7 @@ impl<'de> Deserialize<'de> for ButtonAction {
                 if let Some(id) = focus {
                     return Ok(Self::Focus(id));
                 }
-                parse_button_action(action.as_deref().unwrap_or("submit"))
-                    .map_err(D::Error::custom)
+                parse_button_action(action.as_deref().unwrap_or("submit")).map_err(D::Error::custom)
             }
         }
     }
@@ -651,6 +755,8 @@ fn parse_button_action(text: &str) -> Result<ButtonAction, String> {
         "submit" => Ok(ButtonAction::Submit),
         "cancel" => Ok(ButtonAction::Cancel),
         "reset" => Ok(ButtonAction::Reset),
+        "focus-next" => Ok(ButtonAction::FocusNext),
+        "focus-previous" => Ok(ButtonAction::FocusPrevious),
         _ => {
             if let Some(id) = text.strip_prefix("reset:") {
                 let id = id.trim();
@@ -672,6 +778,20 @@ fn parse_button_action(text: &str) -> Result<ButtonAction, String> {
                     return Err("focus target must not be empty".to_owned());
                 }
                 return Ok(ButtonAction::Focus(id.to_owned()));
+            }
+            if let Some(id) = text.strip_prefix("submit:") {
+                let id = id.trim();
+                if id.is_empty() {
+                    return Err("submit target must not be empty".to_owned());
+                }
+                return Ok(ButtonAction::SubmitSection(id.to_owned()));
+            }
+            if let Some(id) = text.strip_prefix("toggle:") {
+                let id = id.trim();
+                if id.is_empty() {
+                    return Err("toggle target must not be empty".to_owned());
+                }
+                return Ok(ButtonAction::Toggle(id.to_owned()));
             }
             Err(format!("unknown button action {text:?}"))
         }
@@ -946,6 +1066,15 @@ pub struct ChoiceOption {
     pub value: String,
 }
 
+/// One row in a `table` element: aligned `cells` plus an optional result value.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableRow {
+    pub cells: Vec<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
 impl ChoiceOptionDef {
     pub fn into_option(self) -> ChoiceOption {
         match self {
@@ -1034,6 +1163,14 @@ pub enum Element {
         gap: u16,
         #[serde(default)]
         style: StyleSpec,
+        #[serde(flatten)]
+        meta: ControlMeta,
+        #[serde(default)]
+        height: Option<u16>,
+        #[serde(default)]
+        overflow: Overflow,
+        #[serde(default)]
+        visibility: Visibility,
         #[serde(default)]
         children: Vec<Element>,
     },
@@ -1044,6 +1181,8 @@ pub enum Element {
         justify: Justify,
         #[serde(default)]
         align: CrossAlign,
+        #[serde(default)]
+        wrap: bool,
         #[serde(default)]
         children: Vec<Element>,
     },
@@ -1124,7 +1263,11 @@ pub enum Element {
         #[serde(default)]
         checked: bool,
         #[serde(default)]
+        compact: bool,
+        #[serde(default)]
         style: StyleSpec,
+        #[serde(flatten)]
+        meta: ControlMeta,
     },
     Radio {
         id: String,
@@ -1157,7 +1300,17 @@ pub enum Element {
         #[serde(default)]
         max_length: Option<usize>,
         #[serde(default)]
+        min_length: Option<usize>,
+        #[serde(default)]
+        pattern: Option<String>,
+        #[serde(default)]
+        kind: TextKind,
+        #[serde(default = "default_text_rows")]
+        rows: u16,
+        #[serde(default)]
         style: StyleSpec,
+        #[serde(flatten)]
+        meta: ControlMeta,
     },
     Select {
         id: String,
@@ -1168,6 +1321,40 @@ pub enum Element {
         selected: usize,
         #[serde(default)]
         navigation: OptionNavigation,
+        #[serde(default)]
+        style: StyleSpec,
+    },
+    /// Aligned, selectable table with a header row.
+    Table {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        headers: Vec<String>,
+        #[serde(default)]
+        rows: Vec<TableRow>,
+        #[serde(default)]
+        selected: usize,
+        /// Maximum number of visible data rows.
+        #[serde(default)]
+        height: Option<u16>,
+        /// Per-column alignment (`left`, `right`, `center`); defaults to left.
+        #[serde(default)]
+        align: Vec<Align>,
+        #[serde(default)]
+        navigation: OptionNavigation,
+        /// Border glyph style (`plain`, `rounded`, `double`, `thick`, `none`).
+        #[serde(default)]
+        border: BorderStyle,
+        /// Which sides to draw; independent of the glyph style.
+        #[serde(default)]
+        borders: TableBorders,
+        /// Spacing outside the table, as a number or per-side object.
+        #[serde(default)]
+        margin: Spacing,
+        /// Spacing inside the table border, as a number or per-side object.
+        #[serde(default)]
+        padding: Spacing,
         #[serde(default)]
         style: StyleSpec,
     },
@@ -1183,6 +1370,57 @@ pub enum Element {
         step: u32,
         #[serde(default)]
         value: Option<i64>,
+        #[serde(default)]
+        style: StyleSpec,
+    },
+    Number {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        value: i64,
+        #[serde(default)]
+        default: Option<i64>,
+        #[serde(default)]
+        min: Option<i64>,
+        #[serde(default)]
+        max: Option<i64>,
+        #[serde(default = "default_slider_step")]
+        step: u32,
+        #[serde(default)]
+        placeholder: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        tooltip: Option<String>,
+        #[serde(default)]
+        help: Option<String>,
+        #[serde(default)]
+        readonly: bool,
+        #[serde(default)]
+        disabled: bool,
+        #[serde(default)]
+        required: bool,
+        #[serde(default)]
+        visible_when: Option<String>,
+        #[serde(default)]
+        enabled_when: Option<String>,
+        #[serde(default)]
+        required_when: Option<String>,
+        #[serde(default)]
+        pattern: Option<String>,
+        #[serde(default)]
+        style: StyleSpec,
+    },
+    Progress {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        value: f64,
+        #[serde(default = "default_progress_max")]
+        max: f64,
         #[serde(default)]
         style: StyleSpec,
     },
@@ -1209,6 +1447,12 @@ fn default_columns() -> u16 {
 }
 fn default_slider_max() -> i64 {
     100
+}
+fn default_text_rows() -> u16 {
+    4
+}
+fn default_progress_max() -> f64 {
+    100.0
 }
 fn default_slider_step() -> u32 {
     1
@@ -1237,7 +1481,25 @@ impl Element {
             | Self::Radio { id, .. }
             | Self::Text { id, .. }
             | Self::Select { id, .. }
+            | Self::Table { id, .. }
+            | Self::Number { id, .. }
             | Self::Slider { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Rows of a `table` expressed as selectable choices (for shared
+    /// keyboard/mouse navigation and result reporting).
+    pub fn table_options(&self) -> Option<Vec<ChoiceOption>> {
+        match self {
+            Self::Table { rows, .. } => Some(
+                rows.iter()
+                    .map(|row| ChoiceOption {
+                        label: row.cells.join(" "),
+                        value: row.value.clone().unwrap_or_else(|| row.cells.join(" | ")),
+                    })
+                    .collect(),
+            ),
             _ => None,
         }
     }
@@ -1386,7 +1648,11 @@ fn collect_ids_and_boxes(
             control_ids.insert(id.to_owned());
         }
         match element {
-            Element::Box { id: Some(id), search, .. } => {
+            Element::Box {
+                id: Some(id),
+                search,
+                ..
+            } => {
                 box_ids.insert(id.clone());
                 if *search != SearchMode::None {
                     control_ids.insert(format!("__ratl_search_{id}"));
@@ -1460,6 +1726,44 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
                     return Err(format!(
                         "control {id:?} has selected index {selected}, but only {} option(s) exist",
                         options.len()
+                    ));
+                }
+            }
+            Element::Table {
+                id,
+                headers,
+                rows,
+                selected,
+                height,
+                align,
+                ..
+            } => {
+                if headers.is_empty() {
+                    return Err(format!("table {id:?} must have at least one header"));
+                }
+                if align.len() > headers.len() {
+                    return Err(format!(
+                        "table {id:?} has {} alignment entries but only {} column(s)",
+                        align.len(),
+                        headers.len()
+                    ));
+                }
+                if *height == Some(0) {
+                    return Err(format!("table {id:?} height must be greater than zero"));
+                }
+                for (index, row) in rows.iter().enumerate() {
+                    if row.cells.len() != headers.len() {
+                        return Err(format!(
+                            "table {id:?} row {index} has {} cell(s), expected {}",
+                            row.cells.len(),
+                            headers.len()
+                        ));
+                    }
+                }
+                if !rows.is_empty() && *selected >= rows.len() {
+                    return Err(format!(
+                        "table {id:?} has selected index {selected}, but only {} row(s) exist",
+                        rows.len()
                     ));
                 }
             }
@@ -1637,7 +1941,7 @@ mod tests {
     use super::*;
 
     fn demo() -> Dialog {
-        serde_yaml::from_str(include_str!("../ratl.yaml")).expect("demo parses")
+        crate::ratml::parse_dialog(include_str!("../ratl.ratml")).expect("demo parses")
     }
 
     #[test]
@@ -1802,10 +2106,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert!(dialog
-            .validate()
-            .unwrap_err()
-            .contains("outside 0.0..=1.0"));
+        assert!(dialog.validate().unwrap_err().contains("outside 0.0..=1.0"));
     }
 
     #[test]
@@ -1834,9 +2135,18 @@ mod tests {
         .unwrap();
         dialog.validate().unwrap();
         assert_eq!(dialog.buttons[0].action, ButtonAction::Reset);
-        assert_eq!(dialog.buttons[1].action, ButtonAction::ResetControl("name".into()));
-        assert_eq!(dialog.buttons[2].action, ButtonAction::ResetBox("pane".into()));
-        assert_eq!(dialog.buttons[3].action, ButtonAction::Focus("inside".into()));
+        assert_eq!(
+            dialog.buttons[1].action,
+            ButtonAction::ResetControl("name".into())
+        );
+        assert_eq!(
+            dialog.buttons[2].action,
+            ButtonAction::ResetBox("pane".into())
+        );
+        assert_eq!(
+            dialog.buttons[3].action,
+            ButtonAction::Focus("inside".into())
+        );
     }
 
     #[test]
@@ -1849,5 +2159,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("unknown button action"));
+    }
+
+    #[test]
+    fn table_parses_and_validates() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "children": [{
+                "type": "table",
+                "id": "parts",
+                "headers": ["#", "Path", "Size"],
+                "align": ["right", "left", "right"],
+                "height": 6,
+                "selected": 1,
+                "rows": [
+                    {"cells": ["1", "/dev/sda1", "300 MiB"], "value": "part:1"},
+                    {"cells": ["2", "/dev/sda2", "1.00 GiB"], "value": "part:2"}
+                ]
+            }],
+            "buttons": [{"label": "Reset", "action": "reset:parts"}]
+        }))
+        .unwrap();
+        dialog.validate().unwrap();
+        let Element::Table { rows, .. } = &dialog.children[0] else {
+            panic!("expected table");
+        };
+        assert_eq!(rows[0].value.as_deref(), Some("part:1"));
+
+        let bad = |value: serde_json::Value| {
+            let dialog: Dialog = serde_json::from_value(value).unwrap();
+            dialog.validate().unwrap_err().to_string()
+        };
+        assert!(bad(serde_json::json!({
+            "children": [{"type": "table", "id": "t", "headers": ["A"], "rows": [{"cells": []}]}],
+        })).contains("0 cell(s), expected 1"));
+        assert!(
+            bad(serde_json::json!({
+                "children": [{"type": "table", "id": "t", "headers": [], "rows": []}],
+            }))
+            .contains("at least one header")
+        );
+        assert!(bad(serde_json::json!({
+            "children": [{"type": "table", "id": "t", "headers": ["A"], "height": 0, "rows": []}],
+        })).contains("height must be greater than zero"));
+        assert!(
+            bad(serde_json::json!({
+                "children": [{"type": "table", "id": "t", "headers": ["A"], "selected": 2,
+                    "rows": [{"cells": ["x"]}]}],
+            }))
+            .contains("selected index 2")
+        );
     }
 }

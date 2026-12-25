@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ratl title="Create account" width="58%" min-width="56" max-width="72" padding="1">
+    <label bold="true">Fill in the details below.</label>
+    <box title="Account" padding="0">
+        <text id="username" label="Username" placeholder="ada"/>
+        <text id="password" label="Password" password="true"/>
+        <checkbox id="admin" label="Administrator account"/>
+    </box>
+    <radio id="shell" label="Login shell" selected="0">
+        <option>bash</option>
+        <option>zsh</option>
+        <option>fish</option>
+    </radio>
+    <select id="timezone" label="Timezone">
+        <option value="UTC">UTC</option>
+        <option value="America/New_York">US/Eastern</option>
+        <option value="Europe/Berlin">Europe/Berlin</option>
+        <option value="Asia/Tokyo">Asia/Tokyo</option>
+    </select>
+    <slider id="priority" label="Priority" min="0" max="10" value="5"/>
+    <buttons>
+        <button action="cancel">Cancel</button>
+        <button action="submit" kind="primary">Create</button>
+    </buttons>
+</ratl>

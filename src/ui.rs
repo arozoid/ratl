@@ -16,13 +16,15 @@ use crate::app::{App, ControlState, LoadedImage, MouseRegion, MouseTarget, OpenM
 use crate::graphs;
 use crate::model::{
     Align, BorderStyle, ButtonKind, CrossAlign, Direction, Element, ImageFit, Justify, SearchMode,
-    StyleSpec, VerticalAlign,
+    Spacing, StyleSpec, TableBorders, TextKind, VerticalAlign,
 };
 
 /// A select shows a scrolling window instead of the whole list. Eight options
 /// fits the settings dialogs comfortably and still makes it obvious that there
 /// is more than the current value.
 const SELECT_VISIBLE_OPTIONS: usize = 8;
+/// Default maximum number of visible rows in a `table` element.
+const TABLE_VISIBLE_ROWS: usize = 10;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -42,7 +44,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .saturating_sub(frame_width)
         .saturating_sub(padding.saturating_mul(2))
         .max(1);
-    let natural_height = children_height(&app.dialog.children, content_width, Direction::Column, app.dialog.gap);
+    let natural_height = children_height(
+        &app.dialog.children,
+        content_width,
+        Direction::Column,
+        app.dialog.gap,
+    );
     let footer_height = if app.dialog.buttons.is_empty() { 0 } else { 2 };
     let desired_height = natural_height
         .saturating_add(frame_height)
@@ -306,6 +313,62 @@ fn filter_search_element(
                 style: style.clone(),
             })
         }
+        Element::Table {
+            id,
+            label,
+            headers,
+            rows,
+            selected,
+            height,
+            align,
+            navigation,
+            border,
+            borders,
+            margin,
+            padding,
+            style,
+        } => {
+            let kept: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| {
+                    let needle = query.to_lowercase();
+                    text_matches(&row.cells.join(" "), &needle, mode)
+                        || row
+                            .value
+                            .as_deref()
+                            .is_some_and(|value| text_matches(value, &needle, mode))
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if kept.is_empty() {
+                return None;
+            }
+            let filtered: Vec<_> = kept.iter().map(|&index| rows[index].clone()).collect();
+            let selected = if kept.contains(selected) {
+                kept.iter()
+                    .position(|&index| index == *selected)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            visible.insert(id.clone(), kept);
+            Some(Element::Table {
+                id: id.clone(),
+                label: label.clone(),
+                headers: headers.clone(),
+                rows: filtered,
+                selected,
+                height: *height,
+                align: align.clone(),
+                navigation: *navigation,
+                border: *border,
+                borders: *borders,
+                margin: *margin,
+                padding: *padding,
+                style: style.clone(),
+            })
+        }
         Element::Box {
             id,
             title,
@@ -316,6 +379,10 @@ fn filter_search_element(
             padding,
             gap,
             style,
+            meta,
+            height,
+            overflow,
+            visibility,
             children,
         } => {
             let filtered = filter_search_children(children, query, mode, visible);
@@ -332,10 +399,20 @@ fn filter_search_element(
                 padding: *padding,
                 gap: *gap,
                 style: style.clone(),
+                meta: meta.clone(),
+                height: *height,
+                overflow: *overflow,
+                visibility: *visibility,
                 children: filtered,
             })
         }
-        Element::Row { gap, justify, align, children } => {
+        Element::Row {
+            gap,
+            justify,
+            align,
+            wrap,
+            children,
+        } => {
             let filtered = filter_search_children(children, query, mode, visible);
             if filtered.is_empty() {
                 return None;
@@ -344,10 +421,16 @@ fn filter_search_element(
                 gap: *gap,
                 justify: *justify,
                 align: *align,
+                wrap: *wrap,
                 children: filtered,
             })
         }
-        Element::Column { gap, justify, align, children } => {
+        Element::Column {
+            gap,
+            justify,
+            align,
+            children,
+        } => {
             let filtered = filter_search_children(children, query, mode, visible);
             if filtered.is_empty() {
                 return None;
@@ -382,11 +465,7 @@ fn filter_search_element(
     }
 }
 
-fn option_matches(
-    option: &crate::model::ChoiceOptionDef,
-    query: &str,
-    mode: SearchMode,
-) -> bool {
+fn option_matches(option: &crate::model::ChoiceOptionDef, query: &str, mode: SearchMode) -> bool {
     let option = option.clone().into_option();
     let needle = query.to_lowercase();
     text_matches(&option.label, &needle, mode)
@@ -419,6 +498,15 @@ fn element_matches(element: &Element, query: &str, mode: SearchMode) -> bool {
 fn collect_search_text(element: &Element, fields: &mut Vec<String>) {
     match element {
         Element::Label { text, .. } => fields.push(text.clone()),
+        Element::Table { headers, rows, .. } => {
+            fields.extend(headers.iter().cloned());
+            for row in rows {
+                fields.push(row.cells.join(" "));
+                if let Some(value) = &row.value {
+                    fields.push(value.clone());
+                }
+            }
+        }
         Element::Box {
             id,
             title,
@@ -469,6 +557,24 @@ fn collect_search_text(element: &Element, fields: &mut Vec<String>) {
         }
         Element::Slider { id, label, .. } => {
             fields.push(id.clone());
+            if let Some(label) = label {
+                fields.push(label.clone());
+            }
+        }
+        Element::Number { id, label, .. }
+        | Element::Progress {
+            id: Some(id),
+            label,
+            ..
+        } => {
+            fields.push(id.clone());
+            if let Some(label) = label {
+                fields.push(label.clone());
+            }
+        }
+        Element::Progress {
+            id: None, label, ..
+        } => {
             if let Some(label) = label {
                 fields.push(label.clone());
             }
@@ -796,10 +902,21 @@ fn render_element(
                 render_children(context, &filtered, child_area, *direction, *gap, buffer);
             }
         }
-        Element::Row { gap, justify, align, children } => {
+        Element::Row {
+            gap,
+            justify,
+            align,
+            wrap: _,
+            children,
+        } => {
             render_row(context, children, area, *gap, *justify, *align, buffer);
         }
-        Element::Column { gap, justify, align, children } => {
+        Element::Column {
+            gap,
+            justify,
+            align,
+            children,
+        } => {
             render_column(context, children, area, *gap, *justify, *align, buffer);
         }
         Element::Grid {
@@ -896,8 +1013,7 @@ fn render_element(
                 } else {
                     &context.app.dialog.symbols.radio_unselected
                 };
-                let active_focus =
-                    active && focused && display == cursor && index == current;
+                let active_focus = active && focused && display == cursor && index == current;
                 let cursor_symbol = if focused && display == cursor && !active_focus {
                     context.app.dialog.symbols.radio_cursor.as_str()
                 } else {
@@ -933,7 +1049,9 @@ fn render_element(
             label,
             placeholder,
             password,
+            kind,
             style,
+            meta,
             ..
         } => {
             context.focus_rects.insert(id.clone(), area);
@@ -979,7 +1097,7 @@ fn render_element(
                 return;
             }
 
-            let chars: Vec<char> = if *password {
+            let chars: Vec<char> = if *password || *kind == TextKind::Password {
                 std::iter::repeat_n('•', value.chars().count()).collect()
             } else {
                 value.chars().collect()
@@ -1023,6 +1141,18 @@ fn render_element(
                         .fg(context.app.dialog.theme.accent.0)
                         .bg(context.app.dialog.theme.focus_background.0)
                         .add_modifier(Modifier::BOLD),
+                );
+            }
+            if let Some(description) = meta.description.as_deref().or(meta.help.as_deref())
+                && area.height > 1
+                && input_area.y.saturating_add(1) < area.bottom()
+            {
+                buffer.set_stringn(
+                    area.x,
+                    input_area.y.saturating_add(1),
+                    description,
+                    area.width as usize,
+                    context.app.dialog.theme.muted(),
                 );
             }
         }
@@ -1105,12 +1235,7 @@ fn render_element(
                     .saturating_sub(visible / 2)
                     .min(total - visible)
             };
-            for (display, label) in option_labels
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(visible)
-            {
+            for (display, label) in option_labels.iter().enumerate().skip(start).take(visible) {
                 if line_y >= area.bottom() {
                     break;
                 }
@@ -1165,6 +1290,123 @@ fn render_element(
                     }
                 }
                 line_y = line_y.saturating_add(1);
+            }
+        }
+        Element::Table {
+            id,
+            label,
+            headers,
+            rows,
+            height,
+            align,
+            border,
+            borders,
+            margin,
+            padding,
+            style,
+            ..
+        } => {
+            render_table(
+                context,
+                id,
+                label.as_deref(),
+                headers,
+                rows,
+                height.unwrap_or(TABLE_VISIBLE_ROWS as u16),
+                align,
+                *border,
+                *borders,
+                *margin,
+                *padding,
+                style,
+                area,
+                buffer,
+            );
+        }
+        Element::Number {
+            id,
+            label,
+            placeholder,
+            style,
+            description,
+            ..
+        } => {
+            context.focus_rects.insert(id.clone(), area);
+            let focused = context.focused_control == Some(id.as_str());
+            let value = match context.app.state(id) {
+                Some(ControlState::Number { value, .. }) => *value,
+                _ => 0,
+            };
+            let base = style.apply(context.app.dialog.theme.label());
+            let mut y = area.y;
+            if let Some(label) = label.as_deref().filter(|label| !label.is_empty()) {
+                buffer.set_stringn(area.x, y, label, area.width as usize, base);
+                y = y.saturating_add(1);
+            }
+            if y < area.bottom() {
+                let line = if focused {
+                    format!("{}{}", context.app.dialog.symbols.text_cursor, value)
+                } else {
+                    value.to_string()
+                };
+                let input_style = if focused {
+                    context.app.dialog.theme.focus()
+                } else {
+                    style.apply(context.app.dialog.theme.input())
+                };
+                let input_area = Rect::new(area.x, y, area.width, 1);
+                context.mouse_regions.push(MouseRegion {
+                    area: input_area,
+                    target: MouseTarget::Control(id.clone()),
+                });
+                buffer.set_style(input_area, input_style);
+                buffer.set_stringn(
+                    input_area.x,
+                    input_area.y,
+                    if value == 0 {
+                        placeholder.as_deref().unwrap_or(&line)
+                    } else {
+                        &line
+                    },
+                    area.width as usize,
+                    input_style,
+                );
+                y = y.saturating_add(1);
+            }
+            if let Some(description) = description.as_deref().filter(|text| !text.is_empty())
+                && y < area.bottom()
+            {
+                buffer.set_stringn(
+                    area.x,
+                    y,
+                    description,
+                    area.width as usize,
+                    context.app.dialog.theme.muted(),
+                );
+            }
+        }
+        Element::Progress {
+            label,
+            value,
+            max,
+            style,
+            ..
+        } => {
+            let ratio = if *max > 0.0 {
+                (*value / *max).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let line = if let Some(label) = label {
+                format!("{label}  {:.0}%", ratio * 100.0)
+            } else {
+                format!("{:.0}%", ratio * 100.0)
+            };
+            let style = style.apply(context.app.dialog.theme.accent());
+            buffer.set_stringn(area.x, area.y, line, area.width as usize, style);
+            let filled = (f64::from(area.width) * ratio).round() as u16;
+            if filled > 0 {
+                buffer.set_style(Rect::new(area.x, area.y, filled, 1), style);
             }
         }
         Element::Slider {
@@ -1630,7 +1872,14 @@ fn justify_offsets(extra: u16, count: usize, justify: Justify) -> (u16, u16) {
 fn cross_place(origin: u16, available: u16, size: u16, align: CrossAlign) -> (u16, u16) {
     let size = size.min(available);
     match align {
-        CrossAlign::Stretch | CrossAlign::Start => (origin, if matches!(align, CrossAlign::Stretch) { available } else { size }),
+        CrossAlign::Stretch | CrossAlign::Start => (
+            origin,
+            if matches!(align, CrossAlign::Stretch) {
+                available
+            } else {
+                size
+            },
+        ),
         CrossAlign::Center => (origin + (available.saturating_sub(size)) / 2, size),
         CrossAlign::End => (origin + available.saturating_sub(size), size),
     }
@@ -1702,7 +1951,10 @@ fn draw_buttons(
             let suffix = if button.menu.is_empty() { "" } else { "▾" };
             format!(
                 "{}{}{}{}",
-                app.dialog.symbols.button_left, button.label, suffix, app.dialog.symbols.button_right
+                app.dialog.symbols.button_left,
+                button.label,
+                suffix,
+                app.dialog.symbols.button_right
             )
         })
         .collect();
@@ -1780,7 +2032,9 @@ fn draw_button_menu(
         .saturating_add(5)
         .max(10)
         .min(frame_area.width.max(1));
-    let height = (button.menu.len() as u16).saturating_add(2).min(frame_area.height);
+    let height = (button.menu.len() as u16)
+        .saturating_add(2)
+        .min(frame_area.height);
     let x = footer_area
         .right()
         .saturating_sub(width)
@@ -1813,7 +2067,12 @@ fn draw_button_menu(
                 _ => app.dialog.theme.base(),
             }
         };
-        let row = Rect::new(popup.x.saturating_add(1), row_y, popup.width.saturating_sub(2), 1);
+        let row = Rect::new(
+            popup.x.saturating_add(1),
+            row_y,
+            popup.width.saturating_sub(2),
+            1,
+        );
         buffer.set_style(row, style);
         let marker = if selected { "▸ " } else { "  " };
         let line = format!("{marker}{}", item.label);
@@ -1861,7 +2120,11 @@ fn element_height(element: &Element, width: u16) -> u16 {
     match element {
         Element::Label { text, .. } => wrapped_height(text, width),
         Element::Separator { .. } => 1,
-        Element::Spacer { height, flex, width } => {
+        Element::Spacer {
+            height,
+            flex,
+            width,
+        } => {
             // flex spacers take up no natural height; they expand in column layout.
             if *flex > 0 && width.is_none() {
                 0
@@ -1871,7 +2134,10 @@ fn element_height(element: &Element, width: u16) -> u16 {
         }
         Element::Image { height, .. } => *height,
         Element::ShapeGraph {
-            height, legend, items, ..
+            height,
+            legend,
+            items,
+            ..
         } => graphs::shape_graph_height(*height, *legend, items),
         Element::BarGraph {
             direction,
@@ -1879,9 +2145,9 @@ fn element_height(element: &Element, width: u16) -> u16 {
             bars,
             ..
         } => graphs::bar_graph_height(*direction, *height, bars),
-        Element::LineGraph {
-            height, label, ..
-        } => graphs::line_graph_height(*height, label.as_deref()),
+        Element::LineGraph { height, label, .. } => {
+            graphs::line_graph_height(*height, label.as_deref())
+        }
         Element::Box {
             direction,
             border,
@@ -1915,7 +2181,9 @@ fn element_height(element: &Element, width: u16) -> u16 {
                 .saturating_add(border_height)
                 .saturating_add(padding.saturating_mul(2))
         }
-        Element::Row { gap, children, .. } => children_height(children, width, Direction::Row, *gap),
+        Element::Row { gap, children, .. } => {
+            children_height(children, width, Direction::Row, *gap)
+        }
         Element::Column { gap, children, .. } => {
             children_height(children, width, Direction::Column, *gap)
         }
@@ -1954,12 +2222,58 @@ fn element_height(element: &Element, width: u16) -> u16 {
             u16::from(label.as_ref().is_some_and(|label| !label.is_empty()))
                 .saturating_add(options.len() as u16)
         }
-        Element::Text { label, .. } => 1_u16.saturating_add(u16::from(
+        Element::Text { label, meta, .. } => 1_u16
+            .saturating_add(u16::from(
+                label.as_ref().is_some_and(|label| !label.is_empty()),
+            ))
+            .saturating_add(u16::from(meta.description.is_some() || meta.help.is_some())),
+        Element::Number {
+            label, description, ..
+        } => 1_u16
+            .saturating_add(u16::from(
+                label.as_ref().is_some_and(|label| !label.is_empty()),
+            ))
+            .saturating_add(u16::from(
+                description.as_ref().is_some_and(|text| !text.is_empty()),
+            )),
+        Element::Progress { label, .. } => 1_u16.saturating_add(u16::from(
             label.as_ref().is_some_and(|label| !label.is_empty()),
         )),
         Element::Select { label, options, .. } => {
             u16::from(label.as_ref().is_some_and(|label| !label.is_empty()))
                 .saturating_add(options.len().clamp(1, SELECT_VISIBLE_OPTIONS) as u16)
+        }
+        Element::Table {
+            label,
+            headers,
+            rows,
+            height,
+            margin,
+            padding,
+            border,
+            borders,
+            ..
+        } => {
+            let margin = margin.edges();
+            let padding = padding.edges();
+            let draw_border = !matches!(border, BorderStyle::None);
+            let border_vertical = match borders {
+                TableBorders::All | TableBorders::Horizontal => 2,
+                TableBorders::Top | TableBorders::Bottom => 1,
+                _ => 0,
+            };
+            u16::from(label.as_ref().is_some_and(|label| !label.is_empty()))
+                .saturating_add(u16::from(!headers.is_empty()))
+                .saturating_add(
+                    rows.len()
+                        .min(height.unwrap_or(TABLE_VISIBLE_ROWS as u16) as usize)
+                        as u16,
+                )
+                .saturating_add(margin.top)
+                .saturating_add(margin.bottom)
+                .saturating_add(padding.top)
+                .saturating_add(padding.bottom)
+                .saturating_add(if draw_border { border_vertical } else { 0 })
         }
         Element::Slider { label, .. } => 1_u16.saturating_add(u16::from(
             label.as_ref().is_some_and(|label| !label.is_empty()),
@@ -1970,13 +2284,252 @@ fn element_height(element: &Element, width: u16) -> u16 {
 /// Split a row between fixed-width boxes and flexible siblings. A box with a
 /// `width` keeps that width (as far as the row allows) and the remaining
 /// children share the rest evenly.
+fn pad_cell(text: &str, width: usize, align: Align) -> String {
+    let pad = width.saturating_sub(UnicodeWidthStr::width(text));
+    match align {
+        Align::Left => format!("{text}{}", " ".repeat(pad)),
+        Align::Right => format!("{}{text}", " ".repeat(pad)),
+        Align::Center => {
+            let left = pad / 2;
+            format!("{}{text}{}", " ".repeat(left), " ".repeat(pad - left))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_table(
+    context: &mut RenderContext<'_>,
+    id: &str,
+    label: Option<&str>,
+    headers: &[String],
+    rows: &[crate::model::TableRow],
+    visible_rows: u16,
+    align: &[Align],
+    border: BorderStyle,
+    borders: TableBorders,
+    margin: Spacing,
+    padding: Spacing,
+    style: &StyleSpec,
+    outer_area: Rect,
+    buffer: &mut Buffer,
+) {
+    let margin = margin.edges();
+    let padding = padding.edges();
+    let area = Rect::new(
+        outer_area.x.saturating_add(margin.left),
+        outer_area.y.saturating_add(margin.top),
+        outer_area
+            .width
+            .saturating_sub(margin.left.saturating_add(margin.right)),
+        outer_area
+            .height
+            .saturating_sub(margin.top.saturating_add(margin.bottom)),
+    );
+    let sides = match borders {
+        TableBorders::None => Borders::NONE,
+        TableBorders::All => Borders::ALL,
+        TableBorders::Horizontal => Borders::TOP | Borders::BOTTOM,
+        TableBorders::Vertical => Borders::LEFT | Borders::RIGHT,
+        TableBorders::Top => Borders::TOP,
+        TableBorders::Right => Borders::RIGHT,
+        TableBorders::Bottom => Borders::BOTTOM,
+        TableBorders::Left => Borders::LEFT,
+    };
+    let sides = if matches!(border, BorderStyle::None) {
+        Borders::NONE
+    } else {
+        sides
+    };
+    let block = Block::default()
+        .borders(sides)
+        .border_type(border.as_ratatui())
+        .border_style(style.apply(context.app.dialog.theme.border()));
+    let content = block.inner(area);
+    block.render(area, buffer);
+    let area = Rect::new(
+        content.x.saturating_add(padding.left),
+        content.y.saturating_add(padding.top),
+        content
+            .width
+            .saturating_sub(padding.left.saturating_add(padding.right)),
+        content
+            .height
+            .saturating_sub(padding.top.saturating_add(padding.bottom)),
+    );
+    context.focus_rects.insert(id.to_owned(), area);
+    let focused = context.focused_control == Some(id);
+    let base = style.apply(context.app.dialog.theme.label());
+    let current = match context.app.state(id) {
+        Some(ControlState::Choice { selected, .. }) => *selected,
+        _ => 0,
+    };
+    let visible_options = context.visible_options.get(id);
+    let original = |display: usize| {
+        visible_options
+            .and_then(|indexes| indexes.get(display).copied())
+            .unwrap_or(display)
+    };
+    let total = rows.len();
+    let current_display = match visible_options {
+        Some(indexes) => indexes
+            .iter()
+            .position(|index| *index == current)
+            .unwrap_or(0),
+        None => current.min(total.saturating_sub(1)),
+    };
+    let window = (visible_rows as usize).max(1);
+    let mut line_y = area.y;
+    if let Some(label) = label
+        && !label.is_empty()
+        && line_y < area.bottom()
+    {
+        let heading = if total > window {
+            format!(
+                "{label}  [{}/{}]",
+                current_display.saturating_add(1).min(total),
+                total
+            )
+        } else {
+            label.to_owned()
+        };
+        buffer.set_stringn(area.x, line_y, &heading, area.width as usize, base);
+        line_y = line_y.saturating_add(1);
+    }
+    if area.width == 0 || headers.is_empty() {
+        return;
+    }
+    let cols = headers.len();
+    let col_align = |col: usize| align.get(col).copied().unwrap_or(Align::Left);
+    let mut widths: Vec<usize> = headers
+        .iter()
+        .map(|header| UnicodeWidthStr::width(header.as_str()))
+        .collect();
+    for row in rows {
+        for (col, cell) in row.cells.iter().enumerate() {
+            if let Some(width) = widths.get_mut(col) {
+                *width = (*width).max(UnicodeWidthStr::width(cell.as_str()));
+            }
+        }
+    }
+    // Reserve two cells for the selection marker and two spaces per gutter.
+    let budget = (area.width as usize)
+        .saturating_sub(2)
+        .saturating_sub(2 * cols.saturating_sub(1))
+        .max(cols);
+    let natural: usize = widths.iter().sum();
+    if natural > budget {
+        let mut excess = natural - budget;
+        while excess > 0 {
+            let widest = widths
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, width)| *width)
+                .map(|(index, _)| index);
+            let Some(index) = widest else { break };
+            if widths[index] <= 1 {
+                break;
+            }
+            widths[index] -= 1;
+            excess -= 1;
+        }
+    }
+
+    let format_row = |cells: &[String]| -> String {
+        let mut line = String::from("  ");
+        for (col, width) in widths.iter().enumerate() {
+            if col > 0 {
+                line.push_str("  ");
+            }
+            let text = cells.get(col).map(String::as_str).unwrap_or("");
+            line.push_str(&pad_cell(text, *width, col_align(col)));
+        }
+        line
+    };
+    let header_style = context.app.dialog.theme.accent();
+    if line_y < area.bottom() {
+        buffer.set_style(Rect::new(area.x, line_y, area.width, 1), header_style);
+        buffer.set_stringn(
+            area.x,
+            line_y,
+            &format_row(headers),
+            area.width as usize,
+            header_style,
+        );
+        line_y = line_y.saturating_add(1);
+    }
+    let visible = window.min(total);
+    let start = if total <= visible {
+        0
+    } else {
+        current_display
+            .saturating_sub(visible / 2)
+            .min(total - visible)
+    };
+    for display in start..start + visible {
+        if line_y >= area.bottom() {
+            break;
+        }
+        let index = original(display);
+        let marker = if index == current {
+            &context.app.dialog.symbols.select_selected
+        } else {
+            &context.app.dialog.symbols.select_unselected
+        };
+        let line = format!("{marker} {}", format_row(&rows[index].cells));
+        let line_style = if focused && index == current {
+            context.app.dialog.theme.focus()
+        } else if index == current {
+            context.app.dialog.theme.accent()
+        } else {
+            base
+        };
+        let line_area = Rect::new(area.x, line_y, area.width, 1);
+        context.mouse_regions.push(MouseRegion {
+            area: line_area,
+            target: MouseTarget::ChoiceOption {
+                id: id.to_owned(),
+                index,
+            },
+        });
+        buffer.set_style(line_area, line_style);
+        buffer.set_stringn(
+            line_area.x,
+            line_area.y,
+            &line,
+            line_area.width as usize,
+            line_style,
+        );
+        if area.width > 0 {
+            if display == start && start > 0 {
+                buffer.set_stringn(
+                    area.right().saturating_sub(1),
+                    line_y,
+                    &context.app.dialog.symbols.scroll_up,
+                    1,
+                    context.app.dialog.theme.muted(),
+                );
+            }
+            if display == start + visible - 1 && start + visible < total {
+                buffer.set_stringn(
+                    area.right().saturating_sub(1),
+                    line_y,
+                    &context.app.dialog.symbols.scroll_down,
+                    1,
+                    context.app.dialog.theme.muted(),
+                );
+            }
+        }
+        line_y = line_y.saturating_add(1);
+    }
+}
+
 fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
     if children.is_empty() {
         return Vec::new();
     }
     let gaps = gap.saturating_mul(children.len().saturating_sub(1) as u16);
     let available = total.saturating_sub(gaps);
-    let mut widths: Vec<Option<u16>> = children
+    let widths: Vec<Option<u16>> = children
         .iter()
         .map(|child| match child {
             Element::Box {
@@ -1985,7 +2538,9 @@ fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
             Element::Spacer {
                 width: Some(width), ..
             } => Some(width.resolve(total).min(available)),
-            Element::Spacer { flex, width: None, .. } if *flex > 0 => None,
+            Element::Spacer {
+                flex, width: None, ..
+            } if *flex > 0 => None,
             _ => None,
         })
         .collect();
@@ -1999,7 +2554,9 @@ fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
     for (child, w) in children.iter().zip(widths.iter()) {
         if w.is_none() {
             match child {
-                Element::Spacer { flex, .. } if *flex > 0 => flex_units = flex_units.saturating_add(*flex),
+                Element::Spacer { flex, .. } if *flex > 0 => {
+                    flex_units = flex_units.saturating_add(*flex)
+                }
                 _ => {
                     flex_units = flex_units.saturating_add(1);
                 }
@@ -2007,8 +2564,15 @@ fn split_child_widths(children: &[Element], total: u16, gap: u16) -> Vec<u16> {
         }
     }
     // if there are no explicit fixed widths and no flex spacers, preserve old equal-split behavior
-    let any_explicit = children.iter().any(|c| matches!(c, Element::Box { width: Some(_), .. } | Element::Spacer { width: Some(_), .. }));
-    let any_flex_spacer = children.iter().any(|c| matches!(c, Element::Spacer { flex, .. } if *flex > 0));
+    let any_explicit = children.iter().any(|c| {
+        matches!(
+            c,
+            Element::Box { width: Some(_), .. } | Element::Spacer { width: Some(_), .. }
+        )
+    });
+    let any_flex_spacer = children
+        .iter()
+        .any(|c| matches!(c, Element::Spacer { flex, .. } if *flex > 0));
     if !any_explicit && !any_flex_spacer {
         // original equal split
         let mut widths: Vec<u16> = Vec::new();
@@ -2098,7 +2662,7 @@ mod tests {
 
     #[test]
     fn demo_renders_without_panicking() {
-        let dialog: Dialog = serde_yaml::from_str(include_str!("../ratl.yaml")).unwrap();
+        let dialog: Dialog = crate::ratml::parse_dialog(include_str!("../ratl.ratml")).unwrap();
         let mut app = App::new(dialog).unwrap();
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -2119,7 +2683,7 @@ mod tests {
 
     #[test]
     fn tiny_terminal_does_not_panic() {
-        let dialog: Dialog = serde_yaml::from_str(include_str!("../ratl.yaml")).unwrap();
+        let dialog: Dialog = crate::ratml::parse_dialog(include_str!("../ratl.ratml")).unwrap();
         let mut app = App::new(dialog).unwrap();
         let backend = TestBackend::new(20, 8);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -2323,10 +2887,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
 
-        assert_eq!(
-            terminal.backend().buffer()[(8, 0)].symbol(),
-            "│"
-        );
+        assert_eq!(terminal.backend().buffer()[(8, 0)].symbol(), "│");
         assert_eq!(terminal.backend().buffer()[(10, 1)].symbol(), "p");
     }
 
@@ -2375,10 +2936,11 @@ mod tests {
         let backend = TestBackend::new(80, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
-        assert!(app
-            .mouse_regions
-            .iter()
-            .any(|region| matches!(region.target, MouseTarget::GraphItem { .. })));
+        assert!(
+            app.mouse_regions
+                .iter()
+                .any(|region| matches!(region.target, MouseTarget::GraphItem { .. }))
+        );
 
         app.menu = Some(OpenMenu {
             button: 0,
@@ -2393,6 +2955,68 @@ mod tests {
                 .filter(|region| matches!(region.target, MouseTarget::MenuItem { .. }))
                 .count(),
             2
+        );
+    }
+
+    #[test]
+    fn table_aligns_columns_and_reports_row_value() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "children": [{
+                "type": "table",
+                "id": "parts",
+                "headers": ["#", "Path", "Size"],
+                "align": ["right", "left", "right"],
+                "rows": [
+                    {"cells": ["1", "/dev/sda1", "300 MiB"], "value": "part:1"},
+                    {"cells": ["12", "/dev/nvme0n1p2", "1.00 GiB"], "value": "part:12"}
+                ],
+                "selected": 1
+            }],
+            "buttons": [{"id": "ok", "label": "OK", "action": "submit"}]
+        }))
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let backend = TestBackend::new(64, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+        let rows: Vec<String> = (0..20)
+            .map(|y| {
+                (0..64)
+                    .map(|x| terminal.backend().buffer().get(x, y).symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        let header = rows.iter().find(|line| line.contains("Path")).unwrap();
+        assert!(header.contains("#  Path") && header.contains("Size"));
+        let first = rows.iter().find(|line| line.contains("/dev/sda1")).unwrap();
+        let second = rows
+            .iter()
+            .find(|line| line.contains("/dev/nvme0n1p2"))
+            .unwrap();
+        // left-aligned Path column and right-aligned '#' column
+        assert_eq!(
+            first.find("/dev/sda1").unwrap(),
+            second.find("/dev/nvme0n1p2").unwrap()
+        );
+        assert_eq!(first.find('1').unwrap(), second.find('2').unwrap());
+        // right-aligned Size column ends at the same cell
+        assert_eq!(
+            first.find("300 MiB").unwrap() + 7,
+            second.find("1.00 GiB").unwrap() + 8
+        );
+        assert!(second.contains("(*)"));
+
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let outcome = match app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) {
+            crate::app::KeyAction::Finish(outcome) => outcome,
+            crate::app::KeyAction::Continue => panic!("expected submit"),
+        };
+        assert_eq!(
+            outcome.values.get("parts").and_then(|v| v.as_str()),
+            Some("part:12")
         );
     }
 }
