@@ -17,7 +17,7 @@
             <row><cell>enter-submits</cell><cell>boolean</cell><cell>allow Enter to submit</cell></row>
         </table>
         <label bold="true">[ &lt;box&gt;, &lt;fieldset&gt;, &lt;row&gt;, &lt;column&gt;, &lt;grid&gt;: layout ]</label>
-        <label>Containers group and arrange elements. Options include id, title, direction, width, height, align, justify, wrap, flex, overflow, visibility, border, padding, gap, and search.</label>
+        <label>Containers group and arrange elements. Options include id, title, direction, width, height, align, justify, wrap, flex, overflow, visibility, border, padding, gap, search, and search-* styling for searchable search inputs.</label>
         <label>width and height accept cell dimensions; width also accepts percentages. Padding and margin accept a number or per-side values.</label>
         <label bold="true">[ example ]</label>
         <code height="5">&lt;fieldset title="network"&gt;
@@ -61,7 +61,7 @@
         <label bold="true">[ &lt;checkbox&gt; and &lt;switch&gt;: boolean input ]</label>
         <label>Options: id, label, checked, default, description, disabled, visible-when, enabled-when, required-when. Both return JSON booleans; switch is compact.</label>
         <label bold="true">[ &lt;radio&gt; and &lt;select&gt;: choice input ]</label>
-        <label>Options: id, label, selected, default, navigation, disabled, and child option elements. Return the selected option value as a JSON string.</label>
+        <label>Options: id, label, selected, default, navigation, disabled, search (contains/fuzzy, select), search-style/search-* search input styling, and child option elements. Return the selected option value as a JSON string.</label>
         <label bold="true">[ &lt;number&gt; and &lt;slider&gt;: numeric input ]</label>
         <label>Options: id, label, value, default, min, max, step. Both return JSON numbers.</label>
         <code height="6">&lt;checkbox id="notifications" label="notifications"/&gt;

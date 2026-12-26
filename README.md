@@ -28,7 +28,7 @@ Contains a theme, symbols, layout elements, and an optional footer. Global optio
 
 ### `<box>`, `<fieldset>`, `<row>`, `<column>`, `<grid>`: layout
 
-Containers group and place elements. Options vary by element and include `id`, `title`, `direction`, `width`, `height`, `align`, `justify`, `wrap`, `flex`, `overflow`, `visibility`, `gap`, `padding`, `border`, and `search`. A searchable box or fieldset uses `search="contains"` or `search="fuzzy"`; its title, ids, labels, descriptions, and child content are searchable.
+Containers group and place elements. Options vary by element and include `id`, `title`, `direction`, `width`, `height`, `align`, `justify`, `wrap`, `flex`, `overflow`, `visibility`, `gap`, `padding`, `border`, and `search`. A searchable box or fieldset uses `search="contains"` or `search="fuzzy"`; its title, ids, labels, descriptions, and child content are searchable. Search inputs can be styled with `search-style` / `search-*` attributes (for example `search-fg`, `search-bg`, `search-bold`).
 
 ```xml
 <fieldset id="network" title="network" search="contains">
@@ -77,10 +77,10 @@ Both return JSON booleans and accept `id`, `label`, `checked`, `default`, `descr
 
 ### `<radio>` and `<select>`: choice input
 
-Both return the selected option value as a JSON string. Options are child `<option>` elements; each accepts optional `value`. Controls accept `id`, `label`, `selected`, `default`, `navigation`, and `disabled`.
+Both return the selected option value as a JSON string. Options are child `<option>` elements; each accepts optional `value`. Controls accept `id`, `label`, `selected`, `default`, `navigation`, `disabled`, and (for `select`) `search` (`contains` or `fuzzy`) plus `search-style`/`search-*` styling for the inline filter input.
 
 ```xml
-<select id="theme" label="theme" selected="0">
+<select id="theme" label="theme" selected="0" search="contains">
     <option value="catppuccin">catppuccin</option>
     <option value="nord">nord</option>
 </select>

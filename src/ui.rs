@@ -464,6 +464,8 @@ fn filter_search_element(
             selected,
             default,
             navigation,
+            search,
+            search_style,
             style,
             meta,
         } => {
@@ -490,6 +492,8 @@ fn filter_search_element(
                 selected,
                 default: *default,
                 navigation: *navigation,
+                search: *search,
+                search_style: search_style.clone(),
                 style: style.clone(),
                 meta: meta.clone(),
             })
@@ -560,6 +564,7 @@ fn filter_search_element(
             id,
             title,
             search,
+            search_style,
             direction,
             border,
             width,
@@ -581,6 +586,7 @@ fn filter_search_element(
                 id: id.clone(),
                 title: title.clone(),
                 search: *search,
+                search_style: search_style.clone(),
                 direction: *direction,
                 border: *border,
                 width: *width,
@@ -1095,6 +1101,7 @@ fn render_element(
             id,
             title,
             search,
+            search_style,
             direction,
             border,
             padding,
@@ -1159,19 +1166,25 @@ fn render_element(
                     target: MouseTarget::Control(search_id.clone()),
                 });
                 let focused = context.focused_control == Some(search_id.as_str());
-                let search_style = if focused {
-                    context.app.dialog.theme.focus()
+                let line_style = if focused {
+                    search_style
+                        .apply(context.app.dialog.theme.focus())
+                        .patch(context.app.dialog.theme.focus())
                 } else {
-                    context.app.dialog.theme.muted()
+                    search_style.apply(context.app.dialog.theme.input())
                 };
-                let line = format!("search: {query}{}", context.app.dialog.symbols.text_cursor);
-                buffer.set_style(search_area, search_style);
+                let shown = if query.is_empty() && !focused {
+                    format!("search: type to filter{}", "")
+                } else {
+                    format!("search: {query}{}", context.app.dialog.symbols.text_cursor)
+                };
+                buffer.set_style(search_area, line_style);
                 buffer.set_stringn(
                     search_area.x,
                     search_area.y,
-                    line,
+                    shown,
                     search_area.width as usize,
-                    search_style,
+                    line_style,
                 );
                 let child_area = Rect::new(
                     inner.x,
@@ -1759,6 +1772,8 @@ fn render_element(
             label,
             options,
             selected,
+            search,
+            search_style,
             style,
             ..
         } => {
@@ -1793,9 +1808,9 @@ fn render_element(
             let mut line_y = area.y;
             if let Some(label) = label
                 && !label.is_empty()
-                && area.height > 1
+                && line_y < area.bottom()
             {
-                let heading = if total > SELECT_VISIBLE_OPTIONS {
+                let heading = if total > 0 {
                     format!(
                         "{label}  [{}/{}]",
                         current_display.saturating_add(1).min(total),
@@ -1805,6 +1820,44 @@ fn render_element(
                     label.clone()
                 };
                 buffer.set_stringn(area.x, line_y, heading, area.width as usize, base);
+                line_y = line_y.saturating_add(1);
+            }
+            if *search != crate::model::SearchMode::None && line_y < area.bottom() {
+                let search_id = format!("__ratl_search_{id}");
+                let query = match context.app.state(&search_id) {
+                    Some(ControlState::Text { value, .. }) => value.clone(),
+                    _ => String::new(),
+                };
+                let search_area = Rect::new(area.x, line_y, area.width, 1);
+                context.focus_rects.insert(search_id.clone(), search_area);
+                context.mouse_regions.push(MouseRegion {
+                    area: search_area,
+                    target: MouseTarget::Control(search_id.clone()),
+                });
+                let focused_search = context.focused_control == Some(search_id.as_str());
+                let line_style = if focused_search {
+                    search_style
+                        .apply(context.app.dialog.theme.focus())
+                        .patch(context.app.dialog.theme.focus())
+                } else {
+                    search_style.apply(context.app.dialog.theme.input())
+                };
+                let shown = if query.is_empty() && !focused_search {
+                    " search: type to filter".to_string()
+                } else {
+                    format!(
+                        " search: {}{}",
+                        query, context.app.dialog.symbols.text_cursor
+                    )
+                };
+                buffer.set_style(search_area, line_style);
+                buffer.set_stringn(
+                    search_area.x,
+                    search_area.y,
+                    shown,
+                    search_area.width as usize,
+                    line_style,
+                );
                 line_y = line_y.saturating_add(1);
             }
             if total == 0 {
@@ -3112,9 +3165,15 @@ fn element_height(element: &Element, width: u16) -> u16 {
         Element::Progress { label, .. } => 1_u16.saturating_add(u16::from(
             label.as_ref().is_some_and(|label| !label.is_empty()),
         )),
-        Element::Select { label, options, .. } => {
+        Element::Select {
+            label,
+            options,
+            search,
+            ..
+        } => {
             u16::from(label.as_ref().is_some_and(|label| !label.is_empty()))
-                .saturating_add(options.len().clamp(1, SELECT_VISIBLE_OPTIONS) as u16)
+                + u16::from(*search != crate::model::SearchMode::None)
+                + options.len().clamp(1, SELECT_VISIBLE_OPTIONS) as u16
         }
         Element::Table {
             label,
@@ -3723,6 +3782,7 @@ mod tests {
                 id: None,
                 title: None,
                 search: SearchMode::None,
+                search_style: crate::model::StyleSpec::default(),
                 direction: Direction::Column,
                 border: BorderStyle::None,
                 width: Some(crate::model::Dimension::Cells(20)),
@@ -3740,6 +3800,7 @@ mod tests {
                 id: None,
                 title: None,
                 search: SearchMode::None,
+                search_style: crate::model::StyleSpec::default(),
                 direction: Direction::Column,
                 border: BorderStyle::None,
                 width: None,

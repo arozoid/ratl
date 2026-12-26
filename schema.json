@@ -276,6 +276,7 @@
         "id": { "type": "string", "minLength": 1 },
         "title": { "type": "string" },
         "search": { "type": "string", "enum": ["none", "fuzzy", "contains"], "default": "none", "description": "Adds a text field that filters child elements by their labels, IDs, titles, and choice labels." },
+        "search_style": { "$ref": "#/$defs/style", "description": "Style for the search input." },
         "direction": { "$ref": "#/$defs/direction" },
         "border": { "$ref": "#/$defs/border" },
         "width": { "type": ["integer", "string"], "description": "Fixed width when this box is a child of a row; flexible siblings share the rest." },
@@ -407,6 +408,8 @@
           "default": "options_then_focus",
           "description": "Control Up/Down behavior: move focus, wrap through options, or move through options and hand focus off at either end."
         },
+        "search": { "type": "string", "enum": ["none", "contains", "fuzzy"], "default": "none", "description": "Adds an inline filter input for the option list." },
+        "search_style": { "$ref": "#/$defs/style", "description": "Style for the search input." },
         "style": { "$ref": "#/$defs/style" }
       }
     },

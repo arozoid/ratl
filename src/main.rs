@@ -74,7 +74,8 @@ fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
 
     if cli.schema {
-        let mut dialog = parse_dialog(include_str!("../reference.ratml"))?;
+        let reference = load_schema_reference()?;
+        let mut dialog = parse_dialog(&reference)?;
         dialog.base_dir = std::env::current_dir().ok();
         let _ = run_tui(dialog)?;
         return Ok(ExitCode::SUCCESS);
@@ -157,6 +158,30 @@ fn dialog_base_dir(path: &Path) -> Option<PathBuf> {
     } else {
         parent.to_path_buf()
     })
+}
+
+fn load_schema_reference() -> Result<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("reference.ratml"));
+            candidates.push(dir.join("../share/ratl/reference.ratml"));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".local/share/ratl/reference.ratml"));
+    }
+    candidates.push(PathBuf::from("/usr/share/ratl/reference.ratml"));
+    candidates.push(PathBuf::from("/usr/local/share/ratl/reference.ratml"));
+    candidates.push(PathBuf::from("/usr/share/doc/ratl/reference.ratml"));
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("reference.ratml"));
+    for path in candidates {
+        if path.is_file() {
+            return std::fs::read_to_string(&path)
+                .with_context(|| format!("failed to read {}", path.display()));
+        }
+    }
+    bail!("reference.ratml not found; install the ratl package schema file")
 }
 
 fn parse_dialog(raw: &str) -> Result<Dialog> {

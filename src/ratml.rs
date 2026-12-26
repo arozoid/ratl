@@ -275,6 +275,24 @@ fn parse_menu_item(node: &Node) -> Result<Value> {
 
 fn parse_element(node: &Node) -> Result<Value> {
     let mut object = attrs_to_value(&node.attrs);
+    // Promote search_* style attrs into a nested search_style object.
+    let mut search_style = Map::new();
+    for key in [
+        "search_fg",
+        "search_bg",
+        "search_bold",
+        "search_italic",
+        "search_underlined",
+        "search_dim",
+    ] {
+        if let Some(value) = object.remove(key) {
+            let real = key.trim_start_matches("search_").to_string();
+            search_style.insert(real, value);
+        }
+    }
+    if !search_style.is_empty() {
+        object.insert("search_style".into(), Value::Object(search_style));
+    }
     let element_type = match node.name.as_str() {
         "password" | "textarea" | "file" | "date" | "time" | "color" => "text",
         "switch" => "checkbox",

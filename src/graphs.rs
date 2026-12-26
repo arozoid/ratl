@@ -42,7 +42,11 @@ pub fn render_shape_graph(
     } else {
         0
     };
-    let diagram_height = area.height.saturating_sub(legend_height).min(height.max(1)).max(1);
+    let diagram_height = area
+        .height
+        .saturating_sub(legend_height)
+        .min(height.max(1))
+        .max(1);
     let diagram = Rect::new(area.x, area.y, area.width, diagram_height);
 
     let total_weight: f64 = items.iter().map(|item| item.size.max(0.0001)).sum();
@@ -76,8 +80,14 @@ pub fn render_shape_graph(
                 let iw = (rw * f64::from(diagram.width)).round() as u16;
                 let ih = (rh * f64::from(diagram_height)).round() as u16;
                 Rect::new(
-                    diagram.x.saturating_add(ix).min(diagram.right().saturating_sub(1)),
-                    diagram.y.saturating_add(iy).min(diagram.bottom().saturating_sub(1)),
+                    diagram
+                        .x
+                        .saturating_add(ix)
+                        .min(diagram.right().saturating_sub(1)),
+                    diagram
+                        .y
+                        .saturating_add(iy)
+                        .min(diagram.bottom().saturating_sub(1)),
                     iw.max(1).min(diagram.width),
                     ih.max(1).min(diagram_height),
                 )
@@ -104,22 +114,24 @@ pub fn render_shape_graph(
                 area: rect,
                 target: MouseTarget::GraphItem {
                     id: id.to_owned(),
-                    value: item
-                        .value
-                        .clone()
-                        .unwrap_or_else(|| item.label.clone()),
+                    value: item.value.clone().unwrap_or_else(|| item.label.clone()),
                 },
             });
         }
     }
 
     if legend_height > 0 {
-        render_shape_legend(items, theme, Rect::new(
-            area.x,
-            area.y.saturating_add(diagram_height),
-            area.width,
-            legend_height,
-        ), buffer);
+        render_shape_legend(
+            items,
+            theme,
+            Rect::new(
+                area.x,
+                area.y.saturating_add(diagram_height),
+                area.width,
+                legend_height,
+            ),
+            buffer,
+        );
     }
 }
 
@@ -134,13 +146,7 @@ fn readable_text(fill: Color, dark: Color, light: Color) -> Color {
     }
 }
 
-fn render_shape_label(
-    item: &ShapeItem,
-    rect: Rect,
-    fg: Color,
-    bg: Color,
-    buffer: &mut Buffer,
-) {
+fn render_shape_label(item: &ShapeItem, rect: Rect, fg: Color, bg: Color, buffer: &mut Buffer) {
     let lines: Vec<&str> = item.label.lines().collect();
     if lines.is_empty() || rect.width < 3 || rect.height == 0 {
         return;
@@ -178,7 +184,13 @@ fn render_shape_legend(items: &[ShapeItem], theme: &Theme, area: Rect, buffer: &
         buffer.set_stringn(x, y, "■", 1, swatch);
         let label = item.label.replace('\n', " ");
         let text = truncate(&label, col_width.saturating_sub(2) as usize);
-        buffer.set_stringn(x.saturating_add(2), y, &text, col_width.saturating_sub(2) as usize, style);
+        buffer.set_stringn(
+            x.saturating_add(2),
+            y,
+            &text,
+            col_width.saturating_sub(2) as usize,
+            style,
+        );
     }
 }
 
@@ -201,14 +213,17 @@ pub fn render_bar_graph(
     if area.width == 0 || area.height == 0 || bars.is_empty() {
         return;
     }
-    let ceiling = max
-        .filter(|value| *value > 0.0)
-        .unwrap_or_else(|| bars.iter().map(|bar| bar.value).fold(0.0, f64::max).max(1.0));
+    let ceiling = max.filter(|value| *value > 0.0).unwrap_or_else(|| {
+        bars.iter()
+            .map(|bar| bar.value)
+            .fold(0.0, f64::max)
+            .max(1.0)
+    });
     match direction {
-        GraphDirection::Vertical => render_vertical_bars(height, ceiling, bars, theme, area, buffer),
-        GraphDirection::Horizontal => {
-            render_horizontal_bars(ceiling, bars, theme, area, buffer)
+        GraphDirection::Vertical => {
+            render_vertical_bars(height, ceiling, bars, theme, area, buffer)
         }
+        GraphDirection::Horizontal => render_horizontal_bars(ceiling, bars, theme, area, buffer),
     }
 }
 
@@ -229,11 +244,16 @@ fn render_vertical_bars(
         return;
     }
     let label_style = Style::default().fg(theme.label.0).bg(theme.background.0);
-    for (index, bar) in bars.iter().enumerate().take(area.width as usize / slot.max(1) as usize) {
+    for (index, bar) in bars
+        .iter()
+        .enumerate()
+        .take(area.width as usize / slot.max(1) as usize)
+    {
         let x = area.x + index as u16 * slot;
         let bar_width = slot.saturating_sub(2).max(1);
         let bx = x + (slot.saturating_sub(bar_width)) / 2;
-        let filled = ((bar.value / ceiling).clamp(0.0, 1.0) * f64::from(plot_height)).round() as u16;
+        let filled =
+            ((bar.value / ceiling).clamp(0.0, 1.0) * f64::from(plot_height)).round() as u16;
         let color = bar.color.map_or(theme.accent.0, |c| c.0);
         let bar_style = Style::default().fg(color).bg(theme.background.0);
         let top = area.y.saturating_add(plot_height).saturating_sub(filled);
@@ -242,7 +262,13 @@ fn render_vertical_bars(
             if y < area.y + plot_height {
                 let row = Rect::new(bx, y, bar_width, 1);
                 buffer.set_style(row, bar_style);
-                buffer.set_stringn(bx, y, "█".repeat(bar_width as usize), bar_width as usize, bar_style);
+                buffer.set_stringn(
+                    bx,
+                    y,
+                    "█".repeat(bar_width as usize),
+                    bar_width as usize,
+                    bar_style,
+                );
             }
         }
         let label = truncate(&bar.label, slot.saturating_sub(1) as usize);
@@ -273,24 +299,45 @@ fn render_horizontal_bars(
     let style = Style::default().fg(theme.label.0).bg(theme.background.0);
     for (index, bar) in bars.iter().enumerate().take(area.height as usize) {
         let y = area.y + index as u16;
-        buffer.set_stringn(area.x, y, &truncate(&bar.label, label_width as usize), label_width as usize, style);
+        buffer.set_stringn(
+            area.x,
+            y,
+            &truncate(&bar.label, label_width as usize),
+            label_width as usize,
+            style,
+        );
         let color = bar.color.map_or(theme.accent.0, |c| c.0);
-        let filled = ((bar.value / ceiling).clamp(0.0, 1.0) * f64::from(track_width)).round() as u16;
+        let filled =
+            ((bar.value / ceiling).clamp(0.0, 1.0) * f64::from(track_width)).round() as u16;
         let bar_style = Style::default().fg(color).bg(theme.background.0);
         let bx = area.x.saturating_add(label_width).saturating_add(1);
         if filled > 0 {
-            buffer.set_stringn(bx, y, "█".repeat(filled as usize), filled as usize, bar_style);
+            buffer.set_stringn(
+                bx,
+                y,
+                "█".repeat(filled as usize),
+                filled as usize,
+                bar_style,
+            );
         }
         if value_width > 0 {
             let value = format!("{:>width$.1}", bar.value, width = value_width as usize);
             let value = truncate(&value, value_width as usize);
-            buffer.set_stringn(area.right().saturating_sub(value_width), y, &value, value_width as usize, style);
+            buffer.set_stringn(
+                area.right().saturating_sub(value_width),
+                y,
+                &value,
+                value_width as usize,
+                style,
+            );
         }
     }
 }
 
 pub fn line_graph_height(height: u16, label: Option<&str>) -> u16 {
-    height.max(1).saturating_add(u16::from(label.is_some_and(|text| !text.is_empty())))
+    height
+        .max(1)
+        .saturating_add(u16::from(label.is_some_and(|text| !text.is_empty())))
 }
 
 pub fn render_line_graph(
@@ -318,7 +365,12 @@ pub fn render_line_graph(
         return;
     }
     let gutter = if axes { 6_u16.min(area.width / 3) } else { 0 };
-    let plot = Rect::new(area.x.saturating_add(gutter), y, area.width.saturating_sub(gutter), plot_height);
+    let plot = Rect::new(
+        area.x.saturating_add(gutter),
+        y,
+        area.width.saturating_sub(gutter),
+        plot_height,
+    );
     if plot.width == 0 || plot.height == 0 {
         return;
     }
@@ -363,7 +415,8 @@ pub fn render_line_graph(
         } else {
             (0..cols)
                 .map(|col| {
-                    let pos = (col as f64) * (line.points.len() - 1) as f64 / (cols - 1).max(1) as f64;
+                    let pos =
+                        (col as f64) * (line.points.len() - 1) as f64 / (cols - 1).max(1) as f64;
                     let base = pos.floor() as usize;
                     let frac = pos - base as f64;
                     let a = line.points[base.min(line.points.len() - 1)];

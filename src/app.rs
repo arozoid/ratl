@@ -2384,6 +2384,12 @@ fn collect_search_scopes(
                 search_ids.push(search_id.clone());
                 Some(search_id)
             }
+            Element::Select { id, search, .. } if *search != crate::model::SearchMode::None => {
+                let search_id = format!("__ratl_search_{id}");
+                scopes.insert(search_id.clone(), search_id.clone());
+                search_ids.push(search_id.clone());
+                Some(search_id)
+            }
             _ => current_scope.map(str::to_owned),
         };
 
@@ -2442,6 +2448,21 @@ fn collect_state(
                 search,
                 ..
             } if *search != crate::model::SearchMode::None => {
+                let search_id = format!("__ratl_search_{id}");
+                states.insert(
+                    search_id.clone(),
+                    ControlState::Text {
+                        value: String::new(),
+                        cursor: 0,
+                        max_length: Some(128),
+                        kind: TextKind::Text,
+                        multiline: false,
+                        readonly: false,
+                    },
+                );
+                focusables.push(FocusTarget::Control(search_id));
+            }
+            Element::Select { id, search, .. } if *search != crate::model::SearchMode::None => {
                 let search_id = format!("__ratl_search_{id}");
                 states.insert(
                     search_id.clone(),

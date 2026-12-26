@@ -1153,6 +1153,9 @@ pub enum Element {
         title: Option<String>,
         #[serde(default)]
         search: SearchMode,
+        /// Optional style for the searchable box's inline search input.
+        #[serde(default)]
+        search_style: StyleSpec,
         #[serde(default)]
         direction: Direction,
         #[serde(default)]
@@ -1334,6 +1337,12 @@ pub enum Element {
         default: Option<usize>,
         #[serde(default)]
         navigation: OptionNavigation,
+        /// Optional inline filter for long option lists (`contains` or `fuzzy`).
+        #[serde(default)]
+        search: SearchMode,
+        /// Optional style for the select's inline search input.
+        #[serde(default)]
+        search_style: StyleSpec,
         #[serde(default)]
         style: StyleSpec,
         #[serde(flatten)]

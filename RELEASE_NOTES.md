@@ -1,5 +1,20 @@
 # Releases
 
+`$ ratl v1.2.0`
+
+this release adds searchable dropdown selects, customizable search input styling, and release binaries.
+
+features:
+- `select` elements can show an inline filter with `search="contains"` or `search="fuzzy"`
+- searchable boxes and searchable selects accept `search_style` / `search-*` styling attributes for the search input
+- `--schema` loads the packaged `reference.ratml` file from installed locations
+- GitHub releases include prebuilt binaries
+
+fixes:
+- `<code>` punctuation keeps the same background as surrounding code text
+
+https://github.com/arozoid/ratl/compare/v1.1.0...v1.2.0
+
 `$ ratl v1.1.0`
 
 this release expands `.ratml` with compact date controls, code blocks, static tables, and a static api reference.
