@@ -590,6 +590,7 @@ fn filter_search_element(
                 .filter(|(_, option)| option_matches_any(option, queries, mode))
                 .map(|(index, _)| index)
                 .collect();
+            visible.insert(id.clone(), kept.clone());
             if kept.is_empty() {
                 return None;
             }
@@ -599,7 +600,6 @@ fn filter_search_element(
             } else {
                 kept[0]
             };
-            visible.insert(id.clone(), kept);
             Some(Element::Radio {
                 id: id.clone(),
                 label: label.clone(),
@@ -634,6 +634,7 @@ fn filter_search_element(
                 .filter(|(_, option)| option_matches_any(option, queries, mode))
                 .map(|(index, _)| index)
                 .collect();
+            visible.insert(id.clone(), kept.clone());
             if kept.is_empty() {
                 return None;
             }
@@ -643,7 +644,6 @@ fn filter_search_element(
             } else {
                 kept[0]
             };
-            visible.insert(id.clone(), kept);
             Some(Element::Select {
                 id: id.clone(),
                 label: label.clone(),
@@ -3529,7 +3529,7 @@ fn element_height(element: &Element, width: u16) -> u16 {
         )),
         Element::Radio { label, options, .. } => {
             u16::from(label.as_ref().is_some_and(|label| !label.is_empty()))
-                .saturating_add(options.len() as u16)
+                .saturating_add(options.len().max(1) as u16)
         }
         Element::Text {
             label,
@@ -4466,5 +4466,38 @@ mod tests {
         let rendered = lines.join("\n");
         assert!(!rendered.contains("network"));
         assert!(rendered.contains("audio"));
+
+        for _ in 0..5 {
+            app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        }
+        for character in "zzzz".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+        }
+        let lines = render_lines(&mut app, 60, 16);
+        let rendered = lines.join("\n");
+        assert!(!rendered.contains("network"));
+        assert!(!rendered.contains("audio"));
+
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"text","id":"query","filter":"pick"},
+                    {"type":"radio","id":"pick","options":["network","audio"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        for character in "zzzz".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+        }
+        let lines = render_lines(&mut app, 60, 16);
+        assert!(
+            lines.join("\n").contains("(no options)"),
+            "rendered: {:?}, visible: {:?}",
+            lines,
+            app.visible_options
+        );
+        assert_eq!(app.visible_options.get("pick"), Some(&Vec::new()));
     }
 }

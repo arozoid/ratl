@@ -1,5 +1,15 @@
 # Releases
 
+`$ ratl v1.3.3`
+
+this release makes empty filtered choice lists behave consistently.
+
+fixes:
+- an empty filtered radio list reserves a row and shows `(no options)`
+- empty filtered lists record an empty option order so submitting returns no value
+
+https://github.com/arozoid/ratl/compare/v1.3.2...v1.3.3
+
 `$ ratl v1.3.2`
 
 this release prevents submitting hidden choices when a filter has no matches.
