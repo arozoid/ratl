@@ -1654,6 +1654,18 @@ fn render_element(
                 buffer.set_stringn(area.x, y, label, area.width as usize, base);
                 y = y.saturating_add(1);
             }
+            if option_labels.is_empty() {
+                if y < area.bottom() {
+                    buffer.set_stringn(
+                        area.x,
+                        y,
+                        "(no options)",
+                        area.width as usize,
+                        context.app.dialog.theme.muted(),
+                    );
+                }
+                return;
+            }
             for (display, option) in option_labels.iter().enumerate() {
                 if y >= area.bottom() {
                     break;

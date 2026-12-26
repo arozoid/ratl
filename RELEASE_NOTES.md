@@ -1,5 +1,15 @@
 # Releases
 
+`$ ratl v1.3.1`
+
+this release polishes filtered choice submission and empty results.
+
+fixes:
+- submitting while a filter hides the selected option picks the first visible option
+- filtered radio lists with no matches show `(no options)` instead of a blank area
+
+https://github.com/arozoid/ratl/compare/v1.3.0...v1.3.1
+
 `$ ratl v1.3.0`
 
 this release adds focus-only dropdown selects, visible item limits, and connected filter inputs for searchable lists.
