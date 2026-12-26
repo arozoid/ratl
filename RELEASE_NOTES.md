@@ -1,5 +1,14 @@
 # Releases
 
+`$ ratl v1.3.2`
+
+this release prevents submitting hidden choices when a filter has no matches.
+
+fixes:
+- submitting an empty filtered choice list returns an empty value instead of a stale selection
+
+https://github.com/arozoid/ratl/compare/v1.3.1...v1.3.2
+
 `$ ratl v1.3.1`
 
 this release polishes filtered choice submission and empty results.

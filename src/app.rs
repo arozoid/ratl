@@ -1149,15 +1149,13 @@ impl App {
                 // option; submit the first visible match instead of a stale one.
                 let value = match state {
                     ControlState::Choice { options, selected } => {
-                        let effective = self
-                            .visible_options
-                            .get(id)
-                            .filter(|order| !order.is_empty() && !order.contains(selected))
-                            .map(|order| order[0])
-                            .unwrap_or(*selected);
-                        options
-                            .get(effective)
-                            .map_or(Value::Null, |option| Value::String(option.value.clone()))
+                        match self.visible_options.get(id) {
+                            Some(order) if order.is_empty() => Value::String(String::new()),
+                            Some(order) if !order.contains(selected) => options
+                                .get(order[0])
+                                .map_or(Value::Null, |option| Value::String(option.value.clone())),
+                            _ => state.to_json(),
+                        }
                     }
                     _ => state.to_json(),
                 };
@@ -3604,6 +3602,14 @@ mod tests {
         assert_eq!(
             outcome.values.get("pick"),
             Some(&Value::String("beta".into()))
+        );
+        app.visible_options.insert("pick".into(), Vec::new());
+        let KeyAction::Finish(outcome) = app.handle_key(key(KeyCode::Enter)) else {
+            panic!("expected submit");
+        };
+        assert_eq!(
+            outcome.values.get("pick"),
+            Some(&Value::String(String::new()))
         );
     }
 }
