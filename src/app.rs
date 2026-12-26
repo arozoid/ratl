@@ -195,6 +195,10 @@ pub struct App {
     pub validation_error: Option<String>,
     pub container_scroll: HashMap<String, u16>,
     pub open_date: Option<String>,
+    /// Id of the select whose dropdown popup is currently open.
+    pub dropdown: Option<String>,
+    /// Connected filter inputs: input id -> (target id, mode).
+    filter_links: HashMap<String, (String, crate::model::SearchMode)>,
 }
 
 impl App {
@@ -207,6 +211,8 @@ impl App {
         let mut search_scopes = HashMap::new();
         let mut search_ids = Vec::new();
         collect_search_scopes(&dialog.children, None, &mut search_scopes, &mut search_ids);
+        let mut filter_links = HashMap::new();
+        collect_filter_links(&dialog.children, &mut filter_links);
         let mut radio_focus = HashMap::new();
         let mut radio_activation = HashMap::new();
         let mut option_navigation = HashMap::new();
@@ -238,7 +244,7 @@ impl App {
             .unwrap_or(0);
         let images = load_images(&dialog.children, dialog.base_dir.as_deref());
 
-        Ok(Self {
+        let mut app = Self {
             dialog,
             states,
             focusables,
@@ -262,7 +268,14 @@ impl App {
             validation_error: None,
             container_scroll: HashMap::new(),
             open_date: None,
-        })
+            dropdown: None,
+            filter_links,
+        };
+        let initial_dropdown = app.focused_control().and_then(|id| app.dropdown_owner(id));
+        if let Some(id) = initial_dropdown {
+            app.open_dropdown(&id);
+        }
+        Ok(app)
     }
 
     pub fn focused_control(&self) -> Option<&str> {
@@ -479,6 +492,10 @@ impl App {
                 if self.open_date.take().is_some() {
                     return KeyAction::Continue;
                 }
+                if self.dropdown.is_some() {
+                    self.close_dropdown();
+                    return KeyAction::Continue;
+                }
                 return KeyAction::Finish(self.finish(OutcomeAction::Cancel, None));
             }
             KeyCode::Tab => {
@@ -490,6 +507,13 @@ impl App {
                 return KeyAction::Continue;
             }
             KeyCode::Enter => {
+                if self.dropdown.is_some() {
+                    self.close_dropdown();
+                    if self.dialog.enter_submits {
+                        return self.submit(None, None);
+                    }
+                    return KeyAction::Continue;
+                }
                 if let Some(id) = self.focused_control().map(str::to_owned)
                     && matches!(
                         self.state(&id),
@@ -698,7 +722,7 @@ impl App {
                     .iter()
                     .position(|target| *target == FocusTarget::Button(button))
                 {
-                    self.focus = position;
+                    self.set_focus(position);
                 }
                 self.menu = Some(OpenMenu {
                     button,
@@ -730,12 +754,8 @@ impl App {
             }
             MouseTarget::DateField(id) => {
                 if self.control_enabled(&id) {
-                    if let Some(position) = self
-                        .focusables
-                        .iter()
-                        .position(|target| *target == FocusTarget::Control(id.clone()))
-                    {
-                        self.focus = position;
+                    if let Some(position) = self.focus_position(&id) {
+                        self.set_focus(position);
                     }
                     self.open_date = if self.open_date.as_deref() == Some(&id) {
                         None
@@ -756,7 +776,7 @@ impl App {
                     .iter()
                     .position(|target| *target == FocusTarget::Button(index))
                 {
-                    self.focus = position;
+                    self.set_focus(position);
                 }
                 let Some(button) = self.dialog.buttons.get(index) else {
                     return KeyAction::Continue;
@@ -770,12 +790,8 @@ impl App {
                 self.activate_button(index)
             }
             MouseTarget::ChoiceOption { id, index } => {
-                if let Some(position) = self
-                    .focusables
-                    .iter()
-                    .position(|target| *target == FocusTarget::Control(id.clone()))
-                {
-                    self.focus = position;
+                if let Some(position) = self.focus_position(&id) {
+                    self.set_focus(position);
                 }
                 let valid_choice = matches!(
                     self.states.get(&id),
@@ -794,6 +810,14 @@ impl App {
                     *cursor = index;
                 }
                 self.radio_active.insert(id.clone(), true);
+                if self.dropdown.as_deref() == Some(id.as_str()) {
+                    let submits = self.dialog.enter_submits;
+                    self.close_dropdown();
+                    if submits {
+                        return self.submit(None, None);
+                    }
+                    return KeyAction::Continue;
+                }
                 if self.radio_exit_on_enter.contains(&id)
                     || self.radio_activation.get(&id) == Some(&RadioActivation::Immediate)
                 {
@@ -806,12 +830,14 @@ impl App {
                 if !self.control_enabled(&id) {
                     return KeyAction::Continue;
                 }
-                if let Some(position) = self
-                    .focusables
-                    .iter()
-                    .position(|target| *target == FocusTarget::Control(id.clone()))
+                if let Some(position) = self.focus_position(&id) {
+                    self.set_focus(position);
+                }
+                if let Some(owner) = self.dropdown_owner(&id)
+                    && self.dropdown.as_deref() != Some(owner.as_str())
                 {
-                    self.focus = position;
+                    self.open_dropdown(&owner);
+                    return KeyAction::Continue;
                 }
                 if matches!(self.states.get(&id), Some(ControlState::Slider { .. })) {
                     // Clicking the same slider twice in quick succession opens
@@ -1080,13 +1106,8 @@ impl App {
                 KeyAction::Continue
             }
             ButtonAction::Focus(id) => {
-                if let Some(position) = self
-                    .focusables
-                    .iter()
-                    .position(|target| *target == FocusTarget::Control(id.clone()))
-                {
-                    self.focus = position;
-                    self.manual_scroll = false;
+                if let Some(position) = self.focus_position(&id) {
+                    self.set_focus(position);
                 }
                 KeyAction::Continue
             }
@@ -1394,6 +1415,105 @@ impl App {
         self.open_date = None;
     }
 
+    pub(crate) fn find_select_element<'a>(
+        elements: &'a [Element],
+        id: &str,
+    ) -> Option<&'a Element> {
+        for element in elements {
+            if let Element::Select { id: select_id, .. } = element
+                && select_id == id
+            {
+                return Some(element);
+            }
+            if let Some(children) = element.children()
+                && let Some(found) = Self::find_select_element(children, id)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// The dropdown select owning `id`, if `id` is a dropdown select or its
+    /// inline search input.
+    fn dropdown_owner(&self, id: &str) -> Option<String> {
+        let select_id = id.strip_prefix("__ratl_search_").unwrap_or(id);
+        let element = Self::find_select_element(&self.dialog.children, select_id)?;
+        match element {
+            Element::Select { dropdown: true, .. } => Some(select_id.to_owned()),
+            _ => None,
+        }
+    }
+
+    fn focus_position(&self, id: &str) -> Option<usize> {
+        self.focusables
+            .iter()
+            .position(|target| *target == FocusTarget::Control(id.to_owned()))
+    }
+
+    /// Change focus, opening/closing a dropdown popup as appropriate.
+    fn set_focus(&mut self, position: usize) {
+        self.focus = position;
+        self.manual_scroll = false;
+        let focused = self.focused_control().map(str::to_owned);
+        let owner = focused.as_deref().and_then(|id| self.dropdown_owner(id));
+        if owner != self.dropdown {
+            if let Some(id) = owner {
+                self.open_dropdown(&id);
+            } else {
+                self.close_dropdown();
+            }
+        }
+    }
+
+    fn open_dropdown(&mut self, id: &str) {
+        let Some(element) = Self::find_select_element(&self.dialog.children, id) else {
+            return;
+        };
+        let Element::Select { search, .. } = element else {
+            return;
+        };
+        if let Some(ControlState::Text { value, cursor, .. }) =
+            self.states.get_mut(&format!("__ratl_search_{id}"))
+        {
+            value.clear();
+            *cursor = 0;
+        }
+        self.visible_options.remove(id);
+        self.dropdown = Some(id.to_owned());
+        let target = if *search != crate::model::SearchMode::None {
+            format!("__ratl_search_{id}")
+        } else {
+            id.to_owned()
+        };
+        if let Some(position) = self.focus_position(&target) {
+            self.focus = position;
+            self.manual_scroll = false;
+        }
+    }
+
+    fn close_dropdown(&mut self) {
+        let Some(id) = self.dropdown.take() else {
+            return;
+        };
+        if let Some(ControlState::Text { value, cursor, .. }) =
+            self.states.get_mut(&format!("__ratl_search_{id}"))
+        {
+            value.clear();
+            *cursor = 0;
+        }
+        self.visible_options.remove(&id);
+        let collapsed = format!("__ratl_search_{id}");
+        let target = if self.focus_position(&collapsed).is_some() {
+            collapsed
+        } else {
+            id
+        };
+        if let Some(position) = self.focus_position(&target) {
+            self.focus = position;
+        }
+    }
+
     fn find_control_element<'a>(elements: &'a [Element], id: &str) -> Option<&'a Element> {
         for element in elements {
             if element.control_id() == Some(id) {
@@ -1514,7 +1634,7 @@ impl App {
                 FocusTarget::Button(_) => true,
             };
             if enabled {
-                self.focus = next;
+                self.set_focus(next);
                 break;
             }
         }
@@ -1537,11 +1657,10 @@ impl App {
         let Some((id, position)) = target else {
             return false;
         };
-        self.focus = position;
+        self.set_focus(position);
         if let Some(ControlState::Text { value, cursor, .. }) = self.states.get_mut(&id) {
             *cursor = value.chars().count();
         }
-        self.manual_scroll = false;
         true
     }
 
@@ -1552,6 +1671,17 @@ impl App {
         };
         if !self.control_visible(&id) || !self.control_enabled(&id) {
             self.move_focus(delta);
+            return;
+        }
+        // Arrow keys on an open dropdown's search input or a connected filter
+        // input move through the filtered list's options.
+        let linked_choice = self
+            .dropdown_owner(&id)
+            .or_else(|| self.filter_links.get(&id).map(|(target, _)| target.clone()));
+        if let Some(target) = linked_choice
+            && matches!(self.states.get(&target), Some(ControlState::Choice { .. }))
+        {
+            self.navigate_choice(&target, delta, true);
             return;
         }
         if matches!(
@@ -1574,32 +1704,45 @@ impl App {
             self.move_text_vertical(&id, delta);
             return;
         }
-        let navigation = self.option_navigation.get(&id).copied().unwrap_or_default();
+        self.navigate_choice(&id, delta, false);
+    }
+
+    fn navigate_choice(&mut self, id: &str, delta: i32, stay_on_target: bool) {
+        let navigation = self.option_navigation.get(id).copied().unwrap_or_default();
         if navigation == OptionNavigation::Focus {
-            self.move_focus(delta);
+            if !stay_on_target {
+                self.move_focus(delta);
+            }
             return;
         }
 
-        let Some(ControlState::Choice { options, .. }) = self.states.get(&id) else {
-            self.move_focus(delta);
+        let Some(ControlState::Choice { options, .. }) = self.states.get(id) else {
+            if !stay_on_target {
+                self.move_focus(delta);
+            }
             return;
         };
-        let order = self.choice_order(&id, options.len());
+        let order = self.choice_order(id, options.len());
         if order.is_empty() {
-            self.move_focus(delta);
+            if !stay_on_target {
+                self.move_focus(delta);
+            }
             return;
         }
-        let current = self.current_choice(&id);
+        let effective_navigation = if stay_on_target {
+            OptionNavigation::Options
+        } else {
+            navigation
+        };
+        let current = self.current_choice(id);
         let position = order.iter().position(|candidate| *candidate == current);
-        let target = match (navigation, position, delta.cmp(&0)) {
-            (OptionNavigation::Options, position, direction) => {
-                let position = position.unwrap_or_else(|| {
-                    if direction.is_gt() {
-                        order.len() - 1
-                    } else {
-                        0
-                    }
-                });
+        let target = match (effective_navigation, position, delta.cmp(&0)) {
+            (OptionNavigation::Options, None, direction) => Some(if direction.is_gt() {
+                order[0]
+            } else {
+                *order.last().unwrap_or(&order[0])
+            }),
+            (OptionNavigation::Options, Some(position), _) => {
                 Some(order[cycle(position, delta, order.len())])
             }
             (OptionNavigation::OptionsThenFocus, None, direction) => Some(if direction.is_gt() {
@@ -1624,7 +1767,7 @@ impl App {
             (OptionNavigation::Focus, _, _) => None,
         };
         if let Some(target) = target {
-            self.move_choice_cursor(&id, target);
+            self.move_choice_cursor(id, target);
         }
     }
 
@@ -2398,6 +2541,26 @@ fn collect_search_scopes(
         }
         if let Some(children) = element.children() {
             collect_search_scopes(children, scope.as_deref(), scopes, search_ids);
+        }
+    }
+}
+
+fn collect_filter_links(
+    elements: &[Element],
+    links: &mut HashMap<String, (String, crate::model::SearchMode)>,
+) {
+    for element in elements {
+        if let Element::Text {
+            id,
+            filter: Some(target),
+            filter_mode,
+            ..
+        } = element
+        {
+            links.insert(id.clone(), (target.clone(), *filter_mode));
+        }
+        if let Some(children) = element.children() {
+            collect_filter_links(children, links);
         }
     }
 }
@@ -3350,5 +3513,59 @@ mod tests {
             panic!("expected graph click");
         };
         assert_eq!(outcome.button.as_deref(), Some("__graph:map:2"));
+    }
+
+    #[test]
+    fn dropdown_select_opens_on_focus_and_esc_closes_popup() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "initial_focus": "zone",
+                "children": [
+                    {"type":"select","id":"zone","search":"contains","dropdown":true,"max_items":3,
+                     "options":["UTC","Europe/London","Europe/Berlin","America/New_York"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        assert_eq!(app.dropdown.as_deref(), Some("zone"));
+        assert_eq!(app.focused_control(), Some("__ratl_search_zone"));
+        app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(
+            app.state("__ratl_search_zone").map(ControlState::to_json),
+            Some(Value::String("e".to_owned()))
+        );
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.dropdown, None);
+        assert_eq!(app.focused_control(), Some("__ratl_search_zone"));
+        assert_eq!(
+            app.state("__ratl_search_zone").map(ControlState::to_json),
+            Some(Value::String(String::new()))
+        );
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.dropdown, None);
+    }
+
+    #[test]
+    fn filter_link_arrows_navigate_filtered_choice() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"text","id":"query","filter":"pick"},
+                    {"type":"radio","id":"pick","options":["alpha","beta","bravo","gamma"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        assert_eq!(app.focused_control(), Some("query"));
+        app.visible_options.insert("pick".into(), vec![1, 2, 3]);
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.radio_focus.get("pick"), Some(&1));
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.radio_focus.get("pick"), Some(&2));
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.radio_focus.get("pick"), Some(&3));
+        assert_eq!(app.focused_control(), Some("query"));
     }
 }

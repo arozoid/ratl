@@ -385,6 +385,8 @@
         "placeholder": { "type": "string" },
         "password": { "type": "boolean", "default": false },
         "max_length": { "type": "integer", "minimum": 1 },
+        "filter": { "type": "string", "minLength": 1, "description": "Id of another control or container to filter as this input changes (each line of a textarea is a separate term)." },
+        "filter_mode": { "type": "string", "enum": ["none", "contains", "fuzzy"], "default": "contains", "description": "How text in this input matches items of the filtered target." },
         "style": { "$ref": "#/$defs/style" }
       }
     },
@@ -409,6 +411,8 @@
           "description": "Control Up/Down behavior: move focus, wrap through options, or move through options and hand focus off at either end."
         },
         "search": { "type": "string", "enum": ["none", "contains", "fuzzy"], "default": "none", "description": "Adds an inline filter input for the option list." },
+        "dropdown": { "type": "boolean", "default": false, "description": "Show only a collapsed field until focused, then open the option list as a modal popup." },
+        "max_items": { "type": "integer", "minimum": 1, "description": "Maximum number of visible option rows." },
         "search_style": { "$ref": "#/$defs/style", "description": "Style for the search input." },
         "style": { "$ref": "#/$defs/style" }
       }

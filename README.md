@@ -50,6 +50,8 @@ These elements display text, spacing, images, or progress without accepting inpu
 
 These controls return strings. Options include `id`, `label`, `value`, `default`, `placeholder`, `description`, `tooltip`, `help`, `required`, `min-length`, `max-length`, `pattern`, `readonly`, `disabled`, `visible-when`, `enabled-when`, and `required-when`. `password` masks the value, `textarea` uses `rows` for its visible height, and `file` edits a path without launching a picker.
 
+Set `filter="id"` on an input (or textarea) to filter another element as you type: labels, lines, checkboxes, radio/select options, table rows, or children of a container with that `id`. `filter-mode` defaults to `contains` and also accepts `fuzzy`; each non-empty line of a textarea is a separate OR term. The input and the filtered list keep their own `style`, borders, and colors. Arrow keys on the input move through a filtered choice list.
+
 ```xml
 <text id="username" label="username" required="true" min-length="3" max-length="24"/>
 <password id="token" label="access token"/>
@@ -77,10 +79,12 @@ Both return JSON booleans and accept `id`, `label`, `checked`, `default`, `descr
 
 ### `<radio>` and `<select>`: choice input
 
-Both return the selected option value as a JSON string. Options are child `<option>` elements; each accepts optional `value`. Controls accept `id`, `label`, `selected`, `default`, `navigation`, `disabled`, and (for `select`) `search` (`contains` or `fuzzy`) plus `search-style`/`search-*` styling for the inline filter input.
+Both return the selected option value as a JSON string. Options are child `<option>` elements; each accepts optional `value`. Controls accept `id`, `label`, `selected`, `default`, `navigation`, `disabled`, and (for `select`) `search` (`contains` or `fuzzy`), `dropdown`, `max-items`, plus `search-style`/`search-*` styling for the filter input.
+
+`dropdown="true"` renders only a collapsed field until focused, then opens the option list as a modal popup (Esc closes the popup, Enter selects and submits). `max-items` limits how many option rows are visible at once.
 
 ```xml
-<select id="theme" label="theme" selected="0" search="contains">
+<select id="theme" label="theme" selected="0" search="contains" dropdown="true" max-items="8">
     <option value="catppuccin">catppuccin</option>
     <option value="nord">nord</option>
 </select>

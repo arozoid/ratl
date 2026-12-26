@@ -23,6 +23,10 @@ use crate::model::{
 /// fits the settings dialogs comfortably and still makes it obvious that there
 /// is more than the current value.
 const SELECT_VISIBLE_OPTIONS: usize = 8;
+
+fn select_limit(max_items: Option<u16>) -> usize {
+    max_items.unwrap_or(SELECT_VISIBLE_OPTIONS as u16).max(1) as usize
+}
 /// Default maximum number of visible rows in a `table` element.
 const TABLE_VISIBLE_ROWS: usize = 10;
 
@@ -44,7 +48,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .saturating_sub(frame_width)
         .saturating_sub(padding.saturating_mul(2))
         .max(1);
-    let visible_children = visible_elements(&app.dialog.children, app, content_width);
+    let mut prefiltered_options = HashMap::new();
+    let visible_children = apply_select_searches(
+        &apply_text_filters(
+            &visible_elements(&app.dialog.children, app, content_width),
+            app,
+            &mut prefiltered_options,
+        ),
+        app,
+        &mut prefiltered_options,
+    );
     let natural_height = children_height(
         &visible_children,
         content_width,
@@ -124,7 +137,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         focused_control: focused_control.as_deref(),
         focus_rects: HashMap::new(),
         mouse_regions: Vec::new(),
-        visible_options: HashMap::new(),
+        visible_options: prefiltered_options,
     };
     render_children(
         &mut context,
@@ -244,7 +257,151 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             &mut mouse_regions,
         );
     }
+    draw_dropdown_popup(frame, app, &mut mouse_regions);
     app.mouse_regions = mouse_regions;
+}
+
+/// Render an open `select.dropdown` as a focused modal popup anchored to the
+/// collapsed control, so options only appear while it has focus.
+fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec<MouseRegion>) {
+    let Some(id) = app.dropdown.clone() else {
+        return;
+    };
+    let Some(element) = App::find_select_element(&app.dialog.children, &id).cloned() else {
+        return;
+    };
+    let Element::Select {
+        label,
+        options,
+        search,
+        max_items,
+        search_style: _,
+        ..
+    } = &element
+    else {
+        return;
+    };
+    let query = match app.state(&format!("__ratl_search_{id}")) {
+        Some(ControlState::Text { value, .. }) => value.clone(),
+        _ => String::new(),
+    };
+    let mut kept: Vec<usize> = (0..options.len()).collect();
+    let mut popup = if !query.trim().is_empty() && *search != crate::model::SearchMode::None {
+        let mut filtered_visible = HashMap::new();
+        let filtered = filter_search_element(&element, &[query], *search, &mut filtered_visible)
+            .unwrap_or_else(|| empty_filter_shell(&element));
+        kept = filtered_visible.remove(&id).unwrap_or_default();
+        filtered
+    } else {
+        element.clone()
+    };
+    let limit = select_limit(*max_items).min(kept.len());
+    let Element::Select {
+        dropdown, options, ..
+    } = &mut popup
+    else {
+        return;
+    };
+    *dropdown = false;
+    options.truncate(limit);
+    kept.truncate(limit);
+
+    let screen = frame.area();
+    let theme = &app.dialog.theme;
+    let search_id = format!("__ratl_search_{id}");
+    let anchor = app
+        .mouse_regions
+        .iter()
+        .find(|region| {
+            matches!(&region.target, MouseTarget::Control(control) if control == &id || control == &search_id)
+        })
+        .map(|region| region.area)
+        .unwrap_or(screen);
+    let width = anchor
+        .width
+        .max(24.min(screen.width))
+        .min(screen.width.saturating_sub(2).max(1));
+    let inner_width = width.saturating_sub(2).max(1);
+    let needed = children_height(
+        std::slice::from_ref(&popup),
+        inner_width,
+        Direction::Column,
+        0,
+    )
+    .saturating_add(2);
+    let height = needed.min(screen.height).max(3.min(screen.height));
+    let x = anchor
+        .x
+        .min(screen.right().saturating_sub(width).max(screen.x));
+    let y = if anchor.bottom().saturating_add(height) <= screen.bottom() {
+        anchor.bottom()
+    } else {
+        anchor.y.saturating_sub(height).max(screen.y)
+    };
+    let popup_area = Rect::new(x, y, width, height);
+
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderStyle::Rounded.as_ratatui())
+        .border_style(theme.border())
+        .style(theme.base());
+    if let Some(title) = label
+        && !title.is_empty()
+    {
+        block = block.title(Line::from(Span::styled(
+            format!(" {title} "),
+            theme.title(),
+        )));
+    }
+    let local_area = Rect::new(0, 0, width, height);
+    let inner = block.inner(local_area);
+    let mut popup_buffer = Buffer::empty(local_area);
+    Clear.render(popup_area, frame.buffer_mut());
+    block.render(local_area, &mut popup_buffer);
+
+    let focused = app.focused_control().map(str::to_owned);
+    let mut popup_ctx = RenderContext {
+        app,
+        focused_control: focused.as_deref(),
+        focus_rects: HashMap::new(),
+        mouse_regions: Vec::new(),
+        visible_options: HashMap::from([(id.clone(), kept)]),
+    };
+    render_children(
+        &mut popup_ctx,
+        std::slice::from_ref(&popup),
+        inner,
+        Direction::Column,
+        0,
+        &mut popup_buffer,
+    );
+    for row in 0..popup_area.height {
+        for column in 0..popup_area.width {
+            frame.buffer_mut()[(x + column, y + row)] = popup_buffer[(column, row)].clone();
+        }
+    }
+    let RenderContext {
+        visible_options,
+        mouse_regions: popup_mouse_regions,
+        ..
+    } = popup_ctx;
+    drop(focused);
+    app.visible_options.extend(visible_options);
+    for mut region in popup_mouse_regions {
+        region.area = Rect::new(
+            popup_area
+                .x
+                .saturating_add(inner.x)
+                .saturating_add(region.area.x),
+            popup_area
+                .y
+                .saturating_add(inner.y)
+                .saturating_add(region.area.y),
+            region.area.width.min(inner.width),
+            region.area.height.min(inner.height),
+        );
+        mouse_regions.push(region);
+    }
 }
 
 fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element> {
@@ -391,16 +548,16 @@ fn dialog_width(app: &App, terminal_width: u16) -> u16 {
 
 fn filter_search_children(
     children: &[Element],
-    query: &str,
+    queries: &[String],
     mode: SearchMode,
     visible: &mut HashMap<String, Vec<usize>>,
 ) -> Vec<Element> {
-    if query.trim().is_empty() || mode == SearchMode::None {
+    if queries.is_empty() || mode == SearchMode::None {
         return children.to_vec();
     }
     children
         .iter()
-        .filter_map(|child| filter_search_element(child, query, mode, visible))
+        .filter_map(|child| filter_search_element(child, queries, mode, visible))
         .collect()
 }
 
@@ -409,7 +566,7 @@ fn filter_search_children(
 /// list (settings categories, themes, ...) while the control stays usable.
 fn filter_search_element(
     element: &Element,
-    query: &str,
+    queries: &[String],
     mode: SearchMode,
     visible: &mut HashMap<String, Vec<usize>>,
 ) -> Option<Element> {
@@ -430,7 +587,7 @@ fn filter_search_element(
             let kept: Vec<usize> = options
                 .iter()
                 .enumerate()
-                .filter(|(_, option)| option_matches(option, query, mode))
+                .filter(|(_, option)| option_matches_any(option, queries, mode))
                 .map(|(index, _)| index)
                 .collect();
             if kept.is_empty() {
@@ -465,6 +622,8 @@ fn filter_search_element(
             default,
             navigation,
             search,
+            dropdown,
+            max_items,
             search_style,
             style,
             meta,
@@ -472,7 +631,7 @@ fn filter_search_element(
             let kept: Vec<usize> = options
                 .iter()
                 .enumerate()
-                .filter(|(_, option)| option_matches(option, query, mode))
+                .filter(|(_, option)| option_matches_any(option, queries, mode))
                 .map(|(index, _)| index)
                 .collect();
             if kept.is_empty() {
@@ -493,6 +652,8 @@ fn filter_search_element(
                 default: *default,
                 navigation: *navigation,
                 search: *search,
+                dropdown: *dropdown,
+                max_items: *max_items,
                 search_style: search_style.clone(),
                 style: style.clone(),
                 meta: meta.clone(),
@@ -520,12 +681,11 @@ fn filter_search_element(
                 .iter()
                 .enumerate()
                 .filter(|(_, row)| {
-                    let needle = query.to_lowercase();
-                    text_matches(&row.cells.join(" "), &needle, mode)
+                    text_matches_any(&row.cells.join(" "), queries, mode)
                         || row
                             .value
                             .as_deref()
-                            .is_some_and(|value| text_matches(value, &needle, mode))
+                            .is_some_and(|value| text_matches_any(value, queries, mode))
                 })
                 .map(|(index, _)| index)
                 .collect();
@@ -578,7 +738,7 @@ fn filter_search_element(
             visibility,
             children,
         } => {
-            let filtered = filter_search_children(children, query, mode, visible);
+            let filtered = filter_search_children(children, queries, mode, visible);
             if filtered.is_empty() {
                 return None;
             }
@@ -608,7 +768,7 @@ fn filter_search_element(
             wrap,
             children,
         } => {
-            let filtered = filter_search_children(children, query, mode, visible);
+            let filtered = filter_search_children(children, queries, mode, visible);
             if filtered.is_empty() {
                 return None;
             }
@@ -626,7 +786,7 @@ fn filter_search_element(
             align,
             children,
         } => {
-            let filtered = filter_search_children(children, query, mode, visible);
+            let filtered = filter_search_children(children, queries, mode, visible);
             if filtered.is_empty() {
                 return None;
             }
@@ -644,7 +804,7 @@ fn filter_search_element(
             row_height,
             children,
         } => {
-            let filtered = filter_search_children(children, query, mode, visible);
+            let filtered = filter_search_children(children, queries, mode, visible);
             if filtered.is_empty() {
                 return None;
             }
@@ -656,15 +816,176 @@ fn filter_search_element(
                 children: filtered,
             })
         }
-        _ => element_matches(element, query, mode).then(|| element.clone()),
+        _ => element_matches(element, queries, mode).then(|| element.clone()),
     }
 }
 
-fn option_matches(option: &crate::model::ChoiceOptionDef, query: &str, mode: SearchMode) -> bool {
+/// Apply connected `text.filter = "<id>"` links across the element tree.
+/// Multiple filter inputs targeting the same control are combined by taking
+/// the first non-empty query (later inputs refine earlier ones).
+fn apply_text_filters(
+    elements: &[Element],
+    app: &App,
+    visible: &mut HashMap<String, Vec<usize>>,
+) -> Vec<Element> {
+    let mut filters: Vec<(String, Vec<String>, SearchMode)> = Vec::new();
+    collect_filter_inputs(elements, app, &mut filters);
+    let mut current = elements.to_vec();
+    for (target, queries, mode) in filters {
+        if lower_queries(&queries).is_empty() || mode == SearchMode::None {
+            continue;
+        }
+        current = apply_one_filter(&current, &target, &queries, mode, visible);
+    }
+    current
+}
+
+/// Apply each searchable select's own inline `__ratl_search_<id>` query to its
+/// options, keeping the search input visible even when nothing matches.
+fn apply_select_searches(
+    elements: &[Element],
+    app: &App,
+    visible: &mut HashMap<String, Vec<usize>>,
+) -> Vec<Element> {
+    elements
+        .iter()
+        .map(|element| {
+            let mut cloned = element.clone();
+            if let Element::Select { id, search, .. } = &cloned
+                && *search != SearchMode::None
+            {
+                let query = match app.state(&format!("__ratl_search_{id}")) {
+                    Some(ControlState::Text { value, .. }) => value.clone(),
+                    _ => String::new(),
+                };
+                if !query.trim().is_empty() {
+                    cloned = filter_search_element(&cloned, &[query], *search, visible)
+                        .unwrap_or_else(|| empty_filter_shell(&cloned));
+                }
+            }
+            if let Some(children) = cloned.children_mut() {
+                *children = apply_select_searches(children, app, visible);
+            }
+            cloned
+        })
+        .collect()
+}
+
+fn collect_filter_inputs(
+    elements: &[Element],
+    app: &App,
+    filters: &mut Vec<(String, Vec<String>, SearchMode)>,
+) {
+    for element in elements {
+        if let Element::Text {
+            id,
+            filter: Some(target),
+            filter_mode,
+            ..
+        } = element
+        {
+            let value = match app.state(id) {
+                Some(ControlState::Text { value, .. }) => value.clone(),
+                _ => String::new(),
+            };
+            let queries: Vec<String> = value
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
+            filters.push((target.clone(), queries, *filter_mode));
+        }
+        if let Some(children) = element.children() {
+            collect_filter_inputs(children, app, filters);
+        }
+    }
+}
+
+fn apply_one_filter(
+    elements: &[Element],
+    target: &str,
+    queries: &[String],
+    mode: SearchMode,
+    visible: &mut HashMap<String, Vec<usize>>,
+) -> Vec<Element> {
+    elements
+        .iter()
+        .filter_map(|element| {
+            let id = match element {
+                Element::Box { id, .. } => id.clone(),
+                _ => element.control_id().map(str::to_owned),
+            };
+            if id.as_deref() == Some(target) {
+                return Some(
+                    filter_search_element(element, queries, mode, visible)
+                        .unwrap_or_else(|| empty_filter_shell(element)),
+                );
+            }
+            let mut cloned = element.clone();
+            if let Some(children) = cloned.children_mut() {
+                *children = apply_one_filter(children, target, queries, mode, visible);
+            }
+            Some(cloned)
+        })
+        .collect()
+}
+
+fn empty_filter_shell(element: &Element) -> Element {
+    match element {
+        Element::Box { .. }
+        | Element::Row { .. }
+        | Element::Column { .. }
+        | Element::Grid { .. } => {
+            let mut cloned = element.clone();
+            if let Some(children) = cloned.children_mut() {
+                children.clear();
+            }
+            cloned
+        }
+        Element::Radio { .. } | Element::Select { .. } => {
+            let mut cloned = element.clone();
+            match &mut cloned {
+                Element::Radio { options, .. } | Element::Select { options, .. } => options.clear(),
+                _ => unreachable!(),
+            }
+            cloned
+        }
+        Element::Table { .. } => {
+            let mut cloned = element.clone();
+            if let Element::Table { rows, .. } = &mut cloned {
+                rows.clear();
+            }
+            cloned
+        }
+        _ => element.clone(),
+    }
+}
+
+fn lower_queries(queries: &[String]) -> Vec<String> {
+    queries
+        .iter()
+        .map(|query| query.trim().to_lowercase())
+        .filter(|query| !query.is_empty())
+        .collect()
+}
+
+fn option_matches_any(
+    option: &crate::model::ChoiceOptionDef,
+    queries: &[String],
+    mode: SearchMode,
+) -> bool {
     let option = option.clone().into_option();
-    let needle = query.to_lowercase();
-    text_matches(&option.label, &needle, mode)
-        || (option.value != option.label && text_matches(&option.value, &needle, mode))
+    text_matches_any(&option.label, queries, mode)
+        || (option.value != option.label && text_matches_any(&option.value, queries, mode))
+}
+
+fn text_matches_any(field: &str, queries: &[String], mode: SearchMode) -> bool {
+    let field = field.to_lowercase();
+    let queries = lower_queries(queries);
+    queries
+        .iter()
+        .any(|needle| text_matches(&field, needle, mode))
 }
 
 fn text_matches(field: &str, needle: &str, mode: SearchMode) -> bool {
@@ -681,13 +1002,12 @@ fn text_matches(field: &str, needle: &str, mode: SearchMode) -> bool {
     }
 }
 
-fn element_matches(element: &Element, query: &str, mode: SearchMode) -> bool {
+fn element_matches(element: &Element, queries: &[String], mode: SearchMode) -> bool {
     let mut fields = Vec::new();
     collect_search_text(element, &mut fields);
-    let needle = query.to_lowercase();
     fields
         .iter()
-        .any(|field| text_matches(field, &needle, mode))
+        .any(|field| text_matches_any(field, queries, mode))
 }
 
 fn collect_search_text(element: &Element, fields: &mut Vec<String>) {
@@ -1192,8 +1512,12 @@ fn render_element(
                     inner.width,
                     inner.height.saturating_sub(1),
                 );
-                let filtered =
-                    filter_search_children(children, &query, *search, &mut context.visible_options);
+                let filtered = filter_search_children(
+                    children,
+                    &[query.clone()],
+                    *search,
+                    &mut context.visible_options,
+                );
                 render_children(context, &filtered, child_area, *direction, *gap, buffer);
             }
         }
@@ -1773,6 +2097,8 @@ fn render_element(
             options,
             selected,
             search,
+            dropdown,
+            max_items,
             search_style,
             style,
             ..
@@ -1798,6 +2124,61 @@ fn render_element(
             let focused = context.focused_control == Some(id.as_str());
             let base = style.apply(context.app.dialog.theme.label());
             let total = option_labels.len();
+            if *dropdown {
+                let mut line_y = area.y;
+                if let Some(label) = label
+                    && !label.is_empty()
+                    && line_y < area.bottom()
+                {
+                    buffer.set_stringn(area.x, line_y, label, area.width as usize, base);
+                    line_y = line_y.saturating_add(1);
+                }
+                if line_y < area.bottom() {
+                    let line_area = Rect::new(area.x, line_y, area.width, 1);
+                    let target_id = if *search != crate::model::SearchMode::None {
+                        format!("__ratl_search_{id}")
+                    } else {
+                        id.clone()
+                    };
+                    let line_style = if context.focused_control == Some(target_id.as_str()) {
+                        context.app.dialog.theme.focus()
+                    } else {
+                        style.apply(context.app.dialog.theme.input())
+                    };
+                    let selected_label = option_labels
+                        .get(current)
+                        .or_else(|| option_labels.first())
+                        .cloned()
+                        .unwrap_or_default();
+                    let shown = format!(
+                        " {selected_label} {}",
+                        context.app.dialog.symbols.scroll_down
+                    );
+                    buffer.set_style(line_area, line_style);
+                    buffer.set_stringn(
+                        line_area.x,
+                        line_area.y,
+                        shown,
+                        line_area.width as usize,
+                        line_style,
+                    );
+                    context.focus_rects.insert(target_id.clone(), line_area);
+                    context.mouse_regions.push(MouseRegion {
+                        area: line_area,
+                        target: MouseTarget::Control(target_id),
+                    });
+                }
+                return;
+            }
+            let current = visible_options
+                .and_then(|indexes| {
+                    if indexes.contains(&current) {
+                        Some(current)
+                    } else {
+                        indexes.first().copied()
+                    }
+                })
+                .unwrap_or(current);
             let current_display = match visible_options {
                 Some(indexes) => indexes
                     .iter()
@@ -1874,7 +2255,7 @@ fn render_element(
             }
             let current_display = current_display.min(total - 1);
             let visible = usize::from(area.height.saturating_sub(line_y.saturating_sub(area.y)))
-                .min(SELECT_VISIBLE_OPTIONS)
+                .min(select_limit(*max_items))
                 .min(total);
             if visible == 0 {
                 return;
@@ -3169,11 +3550,16 @@ fn element_height(element: &Element, width: u16) -> u16 {
             label,
             options,
             search,
+            dropdown,
+            max_items,
             ..
         } => {
+            if *dropdown {
+                return u16::from(label.as_ref().is_some_and(|label| !label.is_empty())) + 1;
+            }
             u16::from(label.as_ref().is_some_and(|label| !label.is_empty()))
                 + u16::from(*search != crate::model::SearchMode::None)
-                + options.len().clamp(1, SELECT_VISIBLE_OPTIONS) as u16
+                + options.len().clamp(1, select_limit(*max_items)) as u16
         }
         Element::Table {
             label,
@@ -3948,7 +4334,7 @@ mod tests {
         let rows: Vec<String> = (0..20)
             .map(|y| {
                 (0..64)
-                    .map(|x| terminal.backend().buffer().get(x, y).symbol())
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
                     .collect::<String>()
                     .trim_end()
                     .to_string()
@@ -3983,5 +4369,90 @@ mod tests {
             outcome.values.get("parts").and_then(|v| v.as_str()),
             Some("part:12")
         );
+    }
+
+    fn render_lines(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dropdown_popup_only_shows_on_focus_and_limits_items() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"text","id":"query","value":""},
+                    {"type":"select","id":"zone","label":"Zone","search":"contains",
+                     "dropdown":true,"max_items":3,
+                     "options":["UTC","Europe/London","Europe/Berlin","America/New_York"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let lines = render_lines(&mut app, 60, 16);
+        let collapsed = lines.join("\n");
+        assert!(collapsed.contains("UTC"));
+        assert!(!collapsed.contains("Europe/London"));
+        assert!(!collapsed.contains("America/New_York"));
+
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.dropdown.as_deref(), Some("zone"));
+        let lines = render_lines(&mut app, 60, 16);
+        let opened = lines.join("\n");
+        assert!(opened.contains("UTC"));
+        assert!(opened.contains("Europe/London"));
+        assert!(opened.contains("Europe/Berlin"));
+        assert!(!opened.contains("America/New_York"));
+        assert!(opened.contains("search:"));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        let lines = render_lines(&mut app, 60, 16);
+        let filtered = lines.join("\n");
+        assert!(filtered.contains("Europe/London"));
+        assert!(!filtered.contains("UTC"));
+        assert!(!filtered.contains("Europe/Berlin"));
+        assert_eq!(app.visible_options.get("zone"), Some(&vec![1]));
+    }
+
+    #[test]
+    fn connected_filter_input_filters_separate_list() {
+        let dialog: Dialog = serde_json::from_str(
+            r##"{
+                "children": [
+                    {"type":"text","id":"query","filter":"items","placeholder":"filter",
+                     "style":{"fg":"#d7dfd0","bg":"#181a16"}},
+                    {"type":"box","id":"items","title":"items","border":"rounded","style":{"fg":"#96a58a"},
+                     "children":[
+                        {"type":"checkbox","id":"net","label":"network"},
+                        {"type":"checkbox","id":"aud","label":"audio"},
+                        {"type":"label","text":"audio settings"}
+                     ]}
+                ]
+            }"##,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for character in "audio".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+        }
+        let lines = render_lines(&mut app, 60, 16);
+        let rendered = lines.join("\n");
+        assert!(!rendered.contains("network"));
+        assert!(rendered.contains("audio"));
     }
 }

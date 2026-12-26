@@ -1321,6 +1321,11 @@ pub enum Element {
         kind: TextKind,
         #[serde(default = "default_text_rows")]
         rows: u16,
+        /// Filter another control/list by id as this input changes.
+        #[serde(default)]
+        filter: Option<String>,
+        #[serde(default = "default_filter_mode")]
+        filter_mode: SearchMode,
         #[serde(default)]
         style: StyleSpec,
         #[serde(flatten)]
@@ -1340,6 +1345,12 @@ pub enum Element {
         /// Optional inline filter for long option lists (`contains` or `fuzzy`).
         #[serde(default)]
         search: SearchMode,
+        /// Show options as a dropdown popup (opened on focus/click) instead of inline list.
+        #[serde(default)]
+        dropdown: bool,
+        /// Maximum visible option rows.
+        #[serde(default)]
+        max_items: Option<u16>,
         /// Optional style for the select's inline search input.
         #[serde(default)]
         search_style: StyleSpec,
@@ -1496,6 +1507,10 @@ fn default_columns() -> u16 {
 fn default_slider_max() -> i64 {
     100
 }
+fn default_filter_mode() -> SearchMode {
+    SearchMode::Contains
+}
+
 fn default_text_rows() -> u16 {
     4
 }
@@ -1514,6 +1529,16 @@ fn default_true() -> bool {
 
 impl Element {
     pub fn children(&self) -> Option<&[Element]> {
+        match self {
+            Self::Box { children, .. }
+            | Self::Row { children, .. }
+            | Self::Column { children, .. }
+            | Self::Grid { children, .. } => Some(children),
+            _ => None,
+        }
+    }
+
+    pub fn children_mut(&mut self) -> Option<&mut Vec<Element>> {
         match self {
             Self::Box { children, .. }
             | Self::Row { children, .. }
@@ -1646,6 +1671,7 @@ impl Dialog {
         let mut control_ids = HashSet::new();
         let mut box_ids = HashSet::new();
         collect_ids_and_boxes(&self.children, &mut control_ids, &mut box_ids);
+        validate_filter_targets(&self.children, &control_ids, &box_ids)?;
 
         let mut button_labels = HashSet::new();
         for button in &self.buttons {
@@ -1698,6 +1724,40 @@ impl Dialog {
         }
         Ok(())
     }
+}
+
+fn validate_filter_targets(
+    elements: &[Element],
+    control_ids: &HashSet<String>,
+    box_ids: &HashSet<String>,
+) -> Result<(), String> {
+    for element in elements {
+        match element {
+            Element::Text {
+                id,
+                filter: Some(target),
+                filter_mode,
+                ..
+            } => {
+                if !control_ids.contains(target) && !box_ids.contains(target) {
+                    return Err(format!(
+                        "text control {id:?} filter target {target:?} does not exist"
+                    ));
+                }
+                if *filter_mode == SearchMode::None {
+                    return Err(format!("text control {id:?} filter_mode cannot be none"));
+                }
+            }
+            Element::Select {
+                max_items: Some(0), ..
+            } => return Err("select max_items must be greater than zero".to_owned()),
+            _ => {}
+        }
+        if let Some(children) = element.children() {
+            validate_filter_targets(children, control_ids, box_ids)?;
+        }
+    }
+    Ok(())
 }
 
 fn is_boolean_control(elements: &[Element], id: &str) -> bool {
@@ -2110,6 +2170,28 @@ mod tests {
         dialog.validate().expect("demo validates");
         assert_eq!(control_count(&dialog.children), 9);
         assert_eq!(dialog.buttons.len(), 3);
+    }
+
+    #[test]
+    fn invalid_filter_and_max_items_are_rejected() {
+        let bad_target: Dialog =
+            serde_json::from_str(r#"{"children":[{"type":"text","id":"q","filter":"missing"}]}"#)
+                .unwrap();
+        assert!(
+            bad_target
+                .validate()
+                .is_err_and(|err| err.contains("filter target"))
+        );
+
+        let zero_items: Dialog = serde_json::from_str(
+            r#"{"children":[{"type":"select","id":"s","max_items":0,"options":["one"]}]}"#,
+        )
+        .unwrap();
+        assert!(
+            zero_items
+                .validate()
+                .is_err_and(|err| err.contains("max_items"))
+        );
     }
 
     #[test]

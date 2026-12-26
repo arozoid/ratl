@@ -168,6 +168,7 @@ fn scalar(key: &str, value: &str) -> Value {
         "enter_submits",
         "legend",
         "axes",
+        "dropdown",
     ];
     const INTEGERS: &[&str] = &[
         "min_width",
@@ -187,6 +188,7 @@ fn scalar(key: &str, value: &str) -> Value {
         "max",
         "max_length",
         "min_length",
+        "max_items",
         "margin_top",
         "margin_right",
         "margin_bottom",

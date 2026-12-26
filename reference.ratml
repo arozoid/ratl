@@ -42,7 +42,8 @@
 
     <fieldset title="text inputs">
         <label bold="true">[ &lt;text&gt;: single-line string input ]</label>
-        <label>Options: id, label, value, default, placeholder, description, tooltip, help, required, min-length, max-length, pattern, readonly, disabled, visible-when, enabled-when, required-when.</label>
+        <label>Options: id, label, value, default, placeholder, description, tooltip, help, required, min-length, max-length, pattern, readonly, disabled, visible-when, enabled-when, required-when, filter, filter-mode.</label>
+        <label>filter="id" connects this input to a list (radio, checkbox, label, table, container, ...) and filters its items as you type; filter-mode defaults to contains (or fuzzy). Textarea lines act as separate OR terms.</label>
         <label>Returns a JSON string. Missing values use the initial value, then default, then an empty string.</label>
         <label bold="true">[ &lt;password&gt;: masked string input ]</label>
         <label>Uses text options and masks characters while editing.</label>
@@ -61,7 +62,8 @@
         <label bold="true">[ &lt;checkbox&gt; and &lt;switch&gt;: boolean input ]</label>
         <label>Options: id, label, checked, default, description, disabled, visible-when, enabled-when, required-when. Both return JSON booleans; switch is compact.</label>
         <label bold="true">[ &lt;radio&gt; and &lt;select&gt;: choice input ]</label>
-        <label>Options: id, label, selected, default, navigation, disabled, search (contains/fuzzy, select), search-style/search-* search input styling, and child option elements. Return the selected option value as a JSON string.</label>
+        <label>Options: id, label, selected, default, navigation, disabled, search (contains/fuzzy, select), dropdown, max-items, search-style/search-* search input styling, and child option elements. Return the selected option value as a JSON string.</label>
+        <label>dropdown="true" shows a collapsed field until focus, then opens the option list as a modal popup; max-items limits how many option rows are visible.</label>
         <label bold="true">[ &lt;number&gt; and &lt;slider&gt;: numeric input ]</label>
         <label>Options: id, label, value, default, min, max, step. Both return JSON numbers.</label>
         <code height="6">&lt;checkbox id="notifications" label="notifications"/&gt;

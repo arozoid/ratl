@@ -1,5 +1,20 @@
 # Releases
 
+`$ ratl v1.3.0`
+
+this release adds focus-only dropdown selects, visible item limits, and connected filter inputs for searchable lists.
+
+features:
+- `select` supports `dropdown="true"` to show only a collapsed field until focused, then open the options as a modal popup
+- `select` supports `max-items` to limit the number of visible option rows
+- text inputs and textareas support `filter="id"` and `filter-mode` (`contains` or `fuzzy`) to filter a separate radio, checkbox, label, table, or container list as you type
+- filtered inputs and lists keep independent styling, borders, and colors; arrow keys on the input move through filtered options
+
+fixes:
+- `select` inline search now actually filters its own option list
+
+https://github.com/arozoid/ratl/compare/v1.2.0...v1.3.0
+
 `$ ratl v1.2.0`
 
 this release adds searchable dropdown selects, customizable search input styling, and release binaries.
