@@ -1,5 +1,17 @@
 # Releases
 
+`$ ratl v1.6.0`
+
+this release adds inline `<color>` text markup and centers cards and layouts on the full terminal canvas.
+
+features:
+- inline `<color ...>text</color>` markup supports `fg`/`color`, `bg`/`background`, `bold`/`b`, `italic`/`i`, `underline`/`u`, `dim`, and `highlight`/`reverse` (reversed video or background color) in labels, radio/select options, checkboxes, buttons, headers, and table cells
+- focused/selected choice rows strip markup so focus styling stays readable, and text filtering ignores markup tags
+- literal markup can be escaped with `\<color` and `\</color>`; malformed or unmatched tags stay literal
+- centered dialog cards and boundless `<layout align="center" justify="center">` panels center against the full terminal dimensions while staying clear of pinned footers
+
+https://github.com/arozoid/ratl/compare/v1.5.1...v1.6.0
+
 `$ ratl v1.5.1`
 
 this release fixes plain `f` hotkeys.

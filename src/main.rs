@@ -2,6 +2,7 @@
 
 mod app;
 mod graphs;
+mod markup;
 mod model;
 mod ratml;
 mod ui;

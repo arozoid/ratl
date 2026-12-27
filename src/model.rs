@@ -69,7 +69,7 @@ impl<'de> Deserialize<'de> for ColorValue {
     }
 }
 
-fn parse_color_name(raw: &str) -> Result<Color, String> {
+pub(crate) fn parse_color_name(raw: &str) -> Result<Color, String> {
     let name = raw.trim();
     if let Some(hex) = name.strip_prefix('#') {
         return parse_hex_color(hex);

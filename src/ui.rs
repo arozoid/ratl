@@ -14,6 +14,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, ControlState, LoadedImage, MouseRegion, MouseTarget, OpenMenu};
 use crate::graphs;
+use crate::markup;
 use crate::model::{
     Align, BorderStyle, ButtonKind, CrossAlign, Dimension, Direction, Element, ImageFit, Justify,
     SearchMode, Spacing, StyleSpec, TableBorders, TextKind, VerticalAlign,
@@ -140,7 +141,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let dialog_area = if fullscreen {
         canvas
     } else {
-        center_rect(canvas, width, height)
+        center_rect_within(area, canvas, width, height)
     };
 
     let inner = if !framed {
@@ -531,7 +532,11 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
         let resolved_x = match x {
             Some(value) => value.resolve(canvas.width),
             None => match align {
-                Align::Center => canvas.width.saturating_sub(resolved_width) / 2,
+                Align::Center => {
+                    let ideal = area.x + area.width.saturating_sub(resolved_width) / 2;
+                    let max_x = canvas.right().saturating_sub(resolved_width);
+                    ideal.clamp(canvas.x, max_x).saturating_sub(canvas.x)
+                }
                 Align::Right => canvas.width.saturating_sub(resolved_width),
                 Align::Left => 0,
             },
@@ -540,7 +545,15 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
         let resolved_y = match y {
             Some(value) => value.resolve(canvas.height),
             None => match justify {
-                Justify::Center => canvas.height.saturating_sub(resolved_height) / 2,
+                Justify::Center => {
+                    if resolved_height <= canvas.height {
+                        let ideal = area.y + area.height.saturating_sub(resolved_height) / 2;
+                        let max_y = canvas.bottom().saturating_sub(resolved_height);
+                        ideal.clamp(canvas.y, max_y).saturating_sub(canvas.y)
+                    } else {
+                        0
+                    }
+                }
                 Justify::End => canvas.height.saturating_sub(resolved_height),
                 _ => 0,
             },
@@ -1519,7 +1532,7 @@ fn option_matches_any(
 }
 
 fn text_matches_any(field: &str, queries: &[String], mode: SearchMode) -> bool {
-    let field = field.to_lowercase();
+    let field = markup::strip_markup(field).to_lowercase();
     let queries = lower_queries(queries);
     queries
         .iter()
@@ -1698,12 +1711,16 @@ fn collect_search_text(element: &Element, fields: &mut Vec<String>) {
     }
 }
 
-fn center_rect(area: Rect, width: u16, height: u16) -> Rect {
-    let width = width.min(area.width);
-    let height = height.min(area.height);
+fn center_rect_within(full: Rect, bounds: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(bounds.width);
+    let height = height.min(bounds.height);
+    let ideal_x = full.x + full.width.saturating_sub(width) / 2;
+    let ideal_y = full.y + full.height.saturating_sub(height) / 2;
+    let max_x = bounds.right().saturating_sub(width);
+    let max_y = bounds.bottom().saturating_sub(height);
     Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
-        y: area.y + area.height.saturating_sub(height) / 2,
+        x: ideal_x.clamp(bounds.x, max_x),
+        y: ideal_y.clamp(bounds.y, max_y),
         width,
         height,
     }
@@ -2144,6 +2161,24 @@ fn render_footer(
     }
 }
 
+fn render_markup_line(buffer: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) {
+    if area.width == 0 || y >= area.bottom() || x >= area.right() {
+        return;
+    }
+    let rect = Rect::new(x, y, area.right().saturating_sub(x), 1);
+    let line = markup::styled_line(text, style);
+    Paragraph::new(line).style(style).render(rect, buffer);
+}
+
+fn render_plain_line(buffer: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) {
+    if area.width == 0 || y >= area.bottom() || x >= area.right() {
+        return;
+    }
+    let rect = Rect::new(x, y, area.right().saturating_sub(x), 1);
+    let line = Line::from(Span::styled(markup::strip_markup(text), style));
+    Paragraph::new(line).style(style).render(rect, buffer);
+}
+
 fn render_element(
     context: &mut RenderContext<'_>,
     element: &Element,
@@ -2156,7 +2191,7 @@ fn render_element(
     match element {
         Element::Label { text, style, align } => {
             let style = style.apply(context.app.dialog.theme.label());
-            let paragraph = Paragraph::new(text.as_str())
+            let paragraph = Paragraph::new(markup::styled_text(text, style))
                 .style(style)
                 .alignment(align.as_ratatui())
                 .wrap(Wrap { trim: false });
@@ -2437,7 +2472,11 @@ fn render_element(
                 style = context.app.dialog.theme.focus();
             }
             buffer.set_style(area, style);
-            buffer.set_stringn(area.x, area.y, line, area.width as usize, style);
+            if !context.app.control_enabled(id) || context.focused_control == Some(id.as_str()) {
+                render_plain_line(buffer, area, area.x, area.y, &line, style);
+            } else {
+                render_markup_line(buffer, area, area.x, area.y, &line, style);
+            }
             if let Some(description) = meta
                 .description
                 .as_deref()
@@ -2500,7 +2539,19 @@ fn render_element(
                 && !label.is_empty()
                 && y < area.bottom()
             {
-                buffer.set_stringn(area.x, y, label, area.width as usize, base);
+                render_markup_line(
+                    buffer,
+                    Rect::new(
+                        area.x,
+                        area.y,
+                        area.width,
+                        area.bottom().saturating_sub(area.y),
+                    ),
+                    area.x,
+                    y,
+                    label,
+                    base,
+                );
                 y = y.saturating_add(1);
             }
             if option_labels.is_empty() {
@@ -2547,13 +2598,25 @@ fn render_element(
                     },
                 });
                 buffer.set_style(line_area, line_style);
-                buffer.set_stringn(
-                    line_area.x,
-                    line_area.y,
-                    line,
-                    line_area.width as usize,
-                    line_style,
-                );
+                if active_focus {
+                    render_plain_line(
+                        buffer,
+                        line_area,
+                        line_area.x,
+                        line_area.y,
+                        &line,
+                        line_style,
+                    );
+                } else {
+                    render_markup_line(
+                        buffer,
+                        line_area,
+                        line_area.x,
+                        line_area.y,
+                        &line,
+                        line_style,
+                    );
+                }
                 y = y.saturating_add(1);
             }
         }
@@ -2576,7 +2639,7 @@ fn render_element(
                 && !label.is_empty()
                 && area.height > 1
             {
-                buffer.set_stringn(area.x, input_y, label, area.width as usize, base);
+                render_markup_line(buffer, area, area.x, input_y, label, base);
                 input_y = input_y.saturating_add(1);
             }
             if input_y >= area.bottom() {
@@ -3006,7 +3069,7 @@ fn render_element(
                     && !label.is_empty()
                     && line_y < area.bottom()
                 {
-                    buffer.set_stringn(area.x, line_y, label, area.width as usize, base);
+                    render_markup_line(buffer, area, area.x, line_y, label, base);
                     line_y = line_y.saturating_add(1);
                 }
                 if line_y < area.bottom() {
@@ -3040,13 +3103,25 @@ fn render_element(
                         )
                     };
                     buffer.set_style(line_area, line_style);
-                    buffer.set_stringn(
-                        line_area.x,
-                        line_area.y,
-                        shown,
-                        line_area.width as usize,
-                        line_style,
-                    );
+                    if context.focused_control == Some(target_id.as_str()) {
+                        render_plain_line(
+                            buffer,
+                            line_area,
+                            line_area.x,
+                            line_area.y,
+                            &shown,
+                            line_style,
+                        );
+                    } else {
+                        render_markup_line(
+                            buffer,
+                            line_area,
+                            line_area.x,
+                            line_area.y,
+                            &shown,
+                            line_style,
+                        );
+                    }
                     context.focus_rects.insert(target_id.clone(), line_area);
                     context.mouse_regions.push(MouseRegion {
                         area: line_area,
@@ -3085,7 +3160,19 @@ fn render_element(
                 } else {
                     label.clone()
                 };
-                buffer.set_stringn(area.x, line_y, heading, area.width as usize, base);
+                render_markup_line(
+                    buffer,
+                    Rect::new(
+                        area.x,
+                        area.y,
+                        area.width,
+                        area.bottom().saturating_sub(area.y),
+                    ),
+                    area.x,
+                    line_y,
+                    &heading,
+                    base,
+                );
                 line_y = line_y.saturating_add(1);
             }
             if *search != crate::model::SearchMode::None && line_y < area.bottom() {
@@ -3179,13 +3266,25 @@ fn render_element(
                     },
                 });
                 buffer.set_style(line_area, line_style);
-                buffer.set_stringn(
-                    line_area.x,
-                    line_area.y,
-                    line,
-                    line_area.width as usize,
-                    line_style,
-                );
+                if index == current {
+                    render_plain_line(
+                        buffer,
+                        line_area,
+                        line_area.x,
+                        line_area.y,
+                        &line,
+                        line_style,
+                    );
+                } else {
+                    render_markup_line(
+                        buffer,
+                        line_area,
+                        line_area.x,
+                        line_area.y,
+                        &line,
+                        line_style,
+                    );
+                }
                 if area.width > 0 {
                     if display == start && start > 0 {
                         buffer.set_stringn(
@@ -3281,7 +3380,7 @@ fn render_element(
             let base = style.apply(context.app.dialog.theme.label());
             let mut y = area.y;
             if let Some(label) = label.as_deref().filter(|label| !label.is_empty()) {
-                buffer.set_stringn(area.x, y, label, area.width as usize, base);
+                render_markup_line(buffer, area, area.x, y, label, base);
                 y = y.saturating_add(1);
             }
             if y < area.bottom() {
@@ -3347,7 +3446,7 @@ fn render_element(
                 format!("{:.0}%", ratio * 100.0)
             };
             let style = style.apply(context.app.dialog.theme.accent());
-            buffer.set_stringn(area.x, area.y, line, area.width as usize, style);
+            render_markup_line(buffer, area, area.x, area.y, &line, style);
             let filled = (f64::from(area.width) * ratio).round() as u16;
             if filled > 0 {
                 buffer.set_style(Rect::new(area.x, area.y, filled, 1), style);
@@ -3379,7 +3478,7 @@ fn render_element(
                 && area.height > 1
             {
                 let line = format!("{label}: {value}");
-                buffer.set_stringn(area.x, line_y, line, area.width as usize, base);
+                render_markup_line(buffer, area, area.x, line_y, &line, base);
                 line_y = line_y.saturating_add(1);
             }
             if line_y >= area.bottom() {
@@ -4019,7 +4118,7 @@ fn draw_buttons_inline(
         .collect();
     let widths: Vec<u16> = labels
         .iter()
-        .map(|label| label.width().try_into().unwrap_or(u16::MAX))
+        .map(|label| markup::visible_width(label).try_into().unwrap_or(u16::MAX))
         .collect();
     let gap = 2_u16;
     let total = widths
@@ -4060,7 +4159,11 @@ fn draw_buttons_inline(
             target: MouseTarget::Button(index),
         });
         buffer.set_style(button_area, style);
-        buffer.set_stringn(x, area.y, label, width as usize, style);
+        if focused {
+            render_plain_line(buffer, button_area, x, area.y, &label, style);
+        } else {
+            render_markup_line(buffer, button_area, x, area.y, &label, style);
+        }
         x = x.saturating_add(width).saturating_add(gap);
     }
 }
@@ -4114,7 +4217,7 @@ fn draw_button_menu(
     let max_label = button
         .menu
         .iter()
-        .map(|item| UnicodeWidthStr::width(item.label.as_str()))
+        .map(|item| markup::visible_width(&item.label))
         .max()
         .unwrap_or(0);
     let width = (max_label as u16)
@@ -4165,7 +4268,11 @@ fn draw_button_menu(
         buffer.set_style(row, style);
         let marker = if selected { "▸ " } else { "  " };
         let line = format!("{marker}{}", item.label);
-        buffer.set_stringn(row.x, row_y, line, row.width as usize, style);
+        if selected {
+            render_plain_line(buffer, row, row.x, row_y, &line, style);
+        } else {
+            render_markup_line(buffer, row, row.x, row_y, &line, style);
+        }
         mouse_regions.push(MouseRegion {
             area: row,
             target: MouseTarget::MenuItem {
@@ -4315,7 +4422,7 @@ fn render_code(
 
 fn element_height(element: &Element, width: u16) -> u16 {
     match element {
-        Element::Label { text, .. } => wrapped_height(text, width),
+        Element::Label { text, .. } => wrapped_height(&markup::strip_markup(text), width),
         Element::Separator { .. } => 1,
         Element::Spacer {
             height,
@@ -4544,7 +4651,7 @@ fn element_height(element: &Element, width: u16) -> u16 {
 /// `width` keeps that width (as far as the row allows) and the remaining
 /// children share the rest evenly.
 fn pad_cell(text: &str, width: usize, align: Align) -> String {
-    let pad = width.saturating_sub(UnicodeWidthStr::width(text));
+    let pad = width.saturating_sub(markup::visible_width(text));
     match align {
         Align::Left => format!("{text}{}", " ".repeat(pad)),
         Align::Right => format!("{}{text}", " ".repeat(pad)),
@@ -4654,7 +4761,19 @@ fn render_table(
         } else {
             label.to_owned()
         };
-        buffer.set_stringn(area.x, line_y, &heading, area.width as usize, base);
+        render_markup_line(
+            buffer,
+            Rect::new(
+                area.x,
+                area.y,
+                area.width,
+                area.bottom().saturating_sub(area.y),
+            ),
+            area.x,
+            line_y,
+            &heading,
+            base,
+        );
         line_y = line_y.saturating_add(1);
     }
     if area.width == 0 || headers.is_empty() {
@@ -4664,12 +4783,12 @@ fn render_table(
     let col_align = |col: usize| align.get(col).copied().unwrap_or(Align::Left);
     let mut widths: Vec<usize> = headers
         .iter()
-        .map(|header| UnicodeWidthStr::width(header.as_str()))
+        .map(|header| markup::visible_width(header))
         .collect();
     for row in rows {
         for (col, cell) in row.cells.iter().enumerate() {
             if let Some(width) = widths.get_mut(col) {
-                *width = (*width).max(UnicodeWidthStr::width(cell.as_str()));
+                *width = (*width).max(markup::visible_width(cell));
             }
         }
     }
@@ -4723,7 +4842,14 @@ fn render_table(
         } else {
             format_row(headers)
         };
-        buffer.set_stringn(area.x, line_y, &header, area.width as usize, header_style);
+        render_markup_line(
+            buffer,
+            Rect::new(area.x, line_y, area.width, 1),
+            area.x,
+            line_y,
+            &header,
+            header_style,
+        );
         line_y = line_y.saturating_add(1);
     }
     let visible = window.min(total);
@@ -4769,13 +4895,25 @@ fn render_table(
             });
         }
         buffer.set_style(line_area, line_style);
-        buffer.set_stringn(
-            line_area.x,
-            line_area.y,
-            &line,
-            line_area.width as usize,
-            line_style,
-        );
+        if interactive && index == current {
+            render_plain_line(
+                buffer,
+                line_area,
+                line_area.x,
+                line_area.y,
+                &line,
+                line_style,
+            );
+        } else {
+            render_markup_line(
+                buffer,
+                line_area,
+                line_area.x,
+                line_area.y,
+                &line,
+                line_style,
+            );
+        }
         if area.width > 0 {
             if display == start && start > 0 {
                 buffer.set_stringn(
@@ -5736,5 +5874,79 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
         let _ = render_lines(&mut app, 100, 30);
         assert!(app.scroll > 0);
+    }
+
+    #[test]
+    fn markup_renders_in_radio_and_strips_on_focused_row() {
+        use ratatui::style::Color;
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "initial_focus": "query",
+            "border": "rounded",
+            "padding": 0,
+            "gap": 0,
+            "children": [
+                {"type": "text", "id": "query", "filter": "pick", "filter_mode": "contains"},
+                {"type": "radio", "id": "pick", "selected": 0, "start_unselected": false,
+                 "options": [
+                     {"label": "<color fg=\"#6aa84f\" bold>r</color> <color fg=\"#bbc9b0\">settings</color>", "value": "0"},
+                     {"label": "<color fg=\"#6aa84f\" bold>n</color> <color fg=\"#7fa86b\">nmtui</color>", "value": "1"}
+                 ]}
+            ],
+            "buttons": []
+        }))
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let backend = TestBackend::new(40, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut key_cell = None;
+        let mut hint_cell = None;
+        let mut text = String::new();
+        for y in 0..12 {
+            for x in 0..40 {
+                let cell = &buffer[(x, y)];
+                text.push_str(cell.symbol());
+                if cell.symbol() == "n" && cell.fg == Color::Rgb(0x6a, 0xa8, 0x4f) {
+                    key_cell = Some(cell.clone());
+                }
+                if cell.symbol() == "m" && cell.fg == Color::Rgb(0x7f, 0xa8, 0x6b) {
+                    hint_cell = Some(cell.clone());
+                }
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("settings"));
+        assert!(text.contains("nmtui"));
+        assert!(!text.contains("<color"));
+        assert!(key_cell.unwrap().modifier.contains(Modifier::BOLD));
+        assert!(hint_cell.is_some());
+    }
+
+    #[test]
+    fn card_and_layout_center_on_full_terminal_with_footer() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "border": "plain",
+            "padding": 0,
+            "gap": 0,
+            "width": 20,
+            "children": [
+                {"type": "label", "text": "one"},
+                {"type": "label", "text": "two"},
+                {"type": "label", "text": "three"},
+                {"type": "footer", "position": "bottom", "alignment": "center",
+                 "children": [{"type": "label", "text": "hint"}]}
+            ],
+            "buttons": []
+        }))
+        .unwrap();
+        // Card height is 5 (top border + 3 labels + bottom border).
+        // Terminal height 11 -> absolute center y = (11 - 5) / 2 = 3 (3 above, 3 below).
+        let mut app = App::new(dialog).unwrap();
+        let lines = render_lines(&mut app, 40, 11);
+        let top_border = lines.iter().position(|line| line.contains('┌')).unwrap();
+        assert_eq!(top_border, 3);
+        let footer_row = lines.iter().position(|line| line.contains("hint")).unwrap();
+        assert_eq!(footer_row, 10);
     }
 }

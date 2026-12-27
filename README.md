@@ -82,8 +82,11 @@ Actions are `quit`/`exit`/`cancel`, `return`/`save`/`submit`, `reset`, `focus` (
 
 These elements display text, spacing, images, or progress without accepting input. Style options include `fg`, `bg`, `bold`, `italic`, `underlined`, and `dim`. `image` also accepts `path`, `width`, `height`, `fit`, `align`, `valign`, and `alt`; `progress` accepts numeric `value` and `max`.
 
+Labels, choice options, buttons, headers, and table cells also support inline `<color ...>text</color>` markup: `fg`/`color`, `bg`/`background`, `bold`/`b`, `italic`/`i`, `underline`/`u`, `dim`, and `highlight`/`reverse` (a boolean for reversed video, or a colour for background highlight). Focused or selected rows strip markup so the focus highlight stays readable, and filtering ignores markup tags. Escape literal markup with `\<color` and `\</color>`; malformed or unmatched tags stay literal.
+
 ```xml
 <label bold="true" fg="#89b4fa">connected</label>
+<label><color fg="#6aa84f" bold>r</color> <color bg="#252825">run</color></label>
 <progress label="copy" value="45" max="100"/>
 ```
 

@@ -60,7 +60,7 @@
 
         <label bold="true">display elements</label>
         <label>[ &lt;label&gt;: static text ]</label>
-        <label>Options: text content, align, fg, bg, bold, italic, underlined, dim.</label>
+        <label>Options: text content, align, fg, bg, bold, italic, underlined, dim. Inline \&lt;color ...&gt;text\&lt;/color&gt; markup supports fg/color, bg, bold, italic, underline, dim, and highlight/reverse in labels, options, buttons, and table cells. Escape with \&lt;color and \&lt;/color&gt;; unmatched tags stay literal.</label>
         <label>[ &lt;separator&gt; and &lt;spacer&gt;: spacing elements ]</label>
         <label>separator options: style. spacer options: height, width, flex.</label>
         <label>[ &lt;image&gt;: terminal image ]</label>
