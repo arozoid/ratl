@@ -89,6 +89,12 @@ impl OutcomeAction {
 pub struct Outcome {
     pub action: OutcomeAction,
     pub button: Option<String>,
+    /// Declared id or label of the button that triggered the outcome, when applicable.
+    pub button_id: Option<String>,
+    /// Action declared on the button or menu item that triggered the outcome.
+    pub button_action: Option<String>,
+    /// Value of the dropdown menu item that triggered the outcome, when applicable.
+    pub menu_item: Option<String>,
     /// Raw hotkey declaration that triggered the outcome, when applicable.
     pub hotkey: Option<String>,
     pub values: Map<String, Value>,
@@ -103,6 +109,18 @@ impl Outcome {
         );
         if let Some(button) = &self.button {
             object.insert("button".to_owned(), Value::String(button.clone()));
+        }
+        if let Some(button_id) = &self.button_id {
+            object.insert("button_id".to_owned(), Value::String(button_id.clone()));
+        }
+        if let Some(button_action) = &self.button_action {
+            object.insert(
+                "button_action".to_owned(),
+                Value::String(button_action.clone()),
+            );
+        }
+        if let Some(menu_item) = &self.menu_item {
+            object.insert("menu_item".to_owned(), Value::String(menu_item.clone()));
         }
         if let Some(hotkey) = &self.hotkey {
             object.insert("hotkey".to_owned(), Value::String(hotkey.clone()));
@@ -771,12 +789,18 @@ impl App {
         let Some(item) = button.menu.get(open.selected) else {
             return KeyAction::Continue;
         };
-        let action = match item.action {
-            MenuItemAction::Submit => OutcomeAction::Submit,
-            MenuItemAction::Cancel => OutcomeAction::Cancel,
+        let (action, action_name) = match item.action {
+            MenuItemAction::Submit => (OutcomeAction::Submit, "submit"),
+            MenuItemAction::Cancel => (OutcomeAction::Cancel, "cancel"),
         };
-        let name = format!("__menu:{}:{}", button.name(), item.value());
-        KeyAction::Finish(self.finish(action, Some(name)))
+        let button_name = button.name().to_owned();
+        let item_value = item.value().to_owned();
+        let name = format!("__menu:{button_name}:{item_value}");
+        let mut outcome = self.finish(action, Some(name));
+        outcome.button_id = Some(button_name);
+        outcome.button_action = Some(action_name.to_owned());
+        outcome.menu_item = Some(item_value);
+        KeyAction::Finish(outcome)
     }
 
     /// Handle a mouse click, with the mouse button deciding between a button's
@@ -801,6 +825,7 @@ impl App {
             return KeyAction::Continue;
         };
 
+        let was_open_menu_button = self.menu.as_ref().map(|open| open.button);
         if let Some(open) = &self.menu
             && !open
                 .area
@@ -880,6 +905,10 @@ impl App {
                     return KeyAction::Continue;
                 }
                 if !button.menu.is_empty() && button.dropdown_on.opens_on(mouse_button) {
+                    if was_open_menu_button == Some(index) {
+                        self.menu = None;
+                        return KeyAction::Continue;
+                    }
                     return self.open_menu(index);
                 }
                 self.activate_button(index)
@@ -1194,9 +1223,17 @@ impl App {
         let name = button.name().to_owned();
         let action = button.action.clone();
         if matches!(action, ButtonAction::Cancel) {
-            return KeyAction::Finish(self.finish(OutcomeAction::Cancel, Some(name)));
+            let mut outcome = self.finish(OutcomeAction::Cancel, Some(name.clone()));
+            outcome.button_id = Some(name);
+            outcome.button_action = Some("cancel".to_owned());
+            return KeyAction::Finish(outcome);
         }
-        self.activate_action(action, Some(name))
+        let mut result = self.activate_action(action.clone(), Some(name.clone()));
+        if let KeyAction::Finish(outcome) = &mut result {
+            outcome.button_id = Some(name);
+            outcome.button_action = Some(button_action_name(&action));
+        }
+        result
     }
 
     fn activate_action(&mut self, action: ButtonAction, button: Option<String>) -> KeyAction {
@@ -1331,6 +1368,9 @@ impl App {
         Outcome {
             action,
             button,
+            button_id: None,
+            button_action: None,
+            menu_item: None,
             hotkey: None,
             values,
         }
@@ -3022,6 +3062,25 @@ fn collect_state(
     }
 }
 
+fn button_action_name(action: &ButtonAction) -> String {
+    match action {
+        ButtonAction::Submit => "submit".to_owned(),
+        ButtonAction::Cancel => "cancel".to_owned(),
+        ButtonAction::Reset => "reset".to_owned(),
+        ButtonAction::ResetControl(id) => format!("reset:{id}"),
+        ButtonAction::ResetBox(id) => format!("reset_box:{id}"),
+        ButtonAction::Focus(id) => format!("focus:{id}"),
+        ButtonAction::Scroll(id) => format!("scroll:{id}"),
+        ButtonAction::Move(id) => format!("move:{id}"),
+        ButtonAction::FocusNext => "focus-next".to_owned(),
+        ButtonAction::FocusPrevious => "focus-previous".to_owned(),
+        ButtonAction::SubmitSection(id) => format!("submit:{id}"),
+        ButtonAction::Toggle(id) => format!("toggle:{id}"),
+        ButtonAction::ChoiceNext(id) => format!("choice-next:{id}"),
+        ButtonAction::ChoicePrevious(id) => format!("choice-previous:{id}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4033,5 +4092,97 @@ mod tests {
             outcome.values.get("pick"),
             Some(&Value::String(String::new()))
         );
+    }
+
+    #[test]
+    fn button_outcome_reports_button_id_action_and_menu_item() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [{"type":"label","text":"test"}],
+                "buttons": [
+                    {"id":"quit","label":"Quit","action":"cancel"},
+                    {"id":"ok","label":"Open","action":"submit"},
+                    {"id":"actions","label":"Actions","action":"submit","dropdown_on":"both",
+                     "menu":[{"label":"New","value":"new","action":"submit"}]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let KeyAction::Finish(cancel) = app.activate_button(0) else {
+            panic!("expected cancel");
+        };
+        let cancel_json = cancel.to_json();
+        assert_eq!(cancel_json["action"], "cancel");
+        assert_eq!(cancel_json["button"], "quit");
+        assert_eq!(cancel_json["button_id"], "quit");
+        assert_eq!(cancel_json["button_action"], "cancel");
+        assert!(cancel_json.get("menu_item").is_none());
+
+        let KeyAction::Finish(submit) = app.activate_button(1) else {
+            panic!("expected submit");
+        };
+        let submit_json = submit.to_json();
+        assert_eq!(submit_json["action"], "submit");
+        assert_eq!(submit_json["button"], "ok");
+        assert_eq!(submit_json["button_id"], "ok");
+        assert_eq!(submit_json["button_action"], "submit");
+
+        assert!(matches!(app.open_menu(2), KeyAction::Continue));
+        let KeyAction::Finish(item) = app.activate_menu_item() else {
+            panic!("expected menu finish");
+        };
+        let item_json = item.to_json();
+        assert_eq!(item_json["action"], "submit");
+        assert_eq!(item_json["button"], "__menu:actions:new");
+        assert_eq!(item_json["button_id"], "actions");
+        assert_eq!(item_json["button_action"], "submit");
+        assert_eq!(item_json["menu_item"], "new");
+
+        let KeyAction::Finish(esc) = app.handle_key(key(KeyCode::Esc)) else {
+            panic!("expected esc cancel");
+        };
+        let esc_json = esc.to_json();
+        assert_eq!(esc_json["action"], "cancel");
+        assert!(esc_json.get("button_id").is_none());
+        assert!(esc_json.get("button_action").is_none());
+    }
+
+    #[test]
+    fn clicking_open_dropdown_button_toggles_menu_closed() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [{"type":"label","text":"test"}],
+                "buttons": [
+                    {"id":"actions","label":"Actions","action":"submit","dropdown_on":"both",
+                     "menu":[{"label":"Info","value":"info"},{"label":"New","value":"new"}]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(10, 10, 10, 1),
+            target: MouseTarget::Button(0),
+        });
+        assert!(app.menu.is_none());
+        assert!(matches!(
+            app.handle_mouse(12, 10, MouseButton::Left),
+            KeyAction::Continue
+        ));
+        assert_eq!(app.menu.as_ref().map(|open| open.button), Some(0));
+        if let Some(open) = &mut app.menu {
+            open.area = Rect::new(10, 11, 10, 2);
+        }
+        assert!(matches!(
+            app.handle_mouse(12, 10, MouseButton::Left),
+            KeyAction::Continue
+        ));
+        assert!(app.menu.is_none());
+        assert!(matches!(
+            app.handle_mouse(12, 10, MouseButton::Left),
+            KeyAction::Continue
+        ));
+        assert_eq!(app.menu.as_ref().map(|open| open.button), Some(0));
     }
 }

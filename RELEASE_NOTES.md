@@ -1,5 +1,15 @@
 # Releases
 
+`$ ratl v1.7.0`
+
+this release adds explicit button outcome fields and toggles open button dropdowns on repeated clicks.
+
+features:
+- outcomes triggered by a button or dropdown menu item include `button_id`, `button_action`, and (for menu items) `menu_item`, alongside the existing `action`, `button`, `hotkey`, and `values` fields
+- clicking a button whose dropdown menu is already open toggles that dropdown closed instead of reopening it
+
+https://github.com/arozoid/ratl/compare/v1.6.0...v1.7.0
+
 `$ ratl v1.6.0`
 
 this release adds inline `<color>` text markup and centers cards and layouts on the full terminal canvas.

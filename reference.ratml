@@ -142,7 +142,7 @@
     &lt;hotkey key="f2" action="focus" id="name"/&gt;
 &lt;/hotkeys&gt;</code>
         <label>[ output values ]</label>
-        <label>Output is one JSON object containing action, button, values, and optional hotkey when a hotkey triggered it. Focused filter inputs keep the linked radio selection highlighted. Strings stay strings; booleans stay booleans; number and slider values stay numbers; an empty table selection is null.</label>
+        <label>Output is one JSON object containing action, button, values, and optional button_id, button_action, menu_item, and hotkey fields when a button, dropdown menu item, or hotkey triggered it. Focused filter inputs keep the linked radio selection highlighted. Strings stay strings; booleans stay booleans; number and slider values stay numbers; an empty table selection is null.</label>
         <label>Reset restores default when present, otherwise the original initial value. Missing values use the type-specific empty value or first choice.</label>
         <code height="5">{
   "name": "Ada Lovelace",

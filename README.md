@@ -176,7 +176,7 @@ Buttons accept `id`, `action`, `kind`, `dropdown-on`, and an optional `<menu>` c
 
 ## value contract
 
-Submitted output is a JSON object containing `action`, `button`, `values`, and an optional `hotkey` naming the hotkey declaration that triggered the outcome. String controls return strings; checkbox and switch return booleans; number and slider return numbers; radio and select return the selected option value; tables return the selected row value or `null` when no row is selected. Display elements do not appear in `values`.
+Submitted output is a JSON object containing `action`, `button`, `values`, and optional `button_id`, `button_action`, `menu_item`, and `hotkey` fields when a button, dropdown menu item, or hotkey triggered the outcome. String controls return strings; checkbox and switch return booleans; number and slider return numbers; radio and select return the selected option value; tables return the selected row value or `null` when no row is selected. Display elements do not appear in `values`.
 
 Focused text controls styled with explicit `fg`/`bg` colors keep those colors instead of the theme focus highlight. When a filter input is focused, the linked radio's selected row keeps the focus highlight and arrow marker.
 
