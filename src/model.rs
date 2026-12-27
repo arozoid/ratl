@@ -620,10 +620,34 @@ pub enum VerticalAlign {
 #[serde(rename_all = "snake_case")]
 pub enum BorderStyle {
     #[default]
+    #[serde(alias = "curved")]
     Rounded,
+    #[serde(alias = "square")]
     Plain,
     Double,
     Thick,
+    #[serde(
+        alias = "square_dashed",
+        alias = "double_dashed",
+        alias = "light_double_dashed"
+    )]
+    Dashed,
+    #[serde(
+        alias = "rounded_dashed",
+        alias = "curved_dashed",
+        alias = "dashed_curved"
+    )]
+    CurvedDashed,
+    #[serde(alias = "triple_dashed", alias = "light_triple_dashed")]
+    Triple,
+    #[serde(alias = "quadruple_dashed", alias = "light_quadruple_dashed")]
+    Quadruple,
+    #[serde(alias = "heavy_dashed", alias = "heavy_double_dashed")]
+    HeavyDashed,
+    #[serde(alias = "heavy_triple_dashed")]
+    HeavyTriple,
+    #[serde(alias = "heavy_quadruple_dashed")]
+    HeavyQuadruple,
     Left,
     None,
 }
@@ -682,12 +706,85 @@ pub enum TableBorders {
 }
 
 impl BorderStyle {
-    pub fn as_ratatui(self) -> ratatui::widgets::BorderType {
+    /// Border glyphs for this style. Ratatui 0.29 only provides the solid
+    /// single/double/heavy sets, so the dashed variants are declared here.
+    pub fn as_border_set(self) -> ratatui::symbols::border::Set {
+        use ratatui::symbols::border::Set;
         match self {
-            Self::Plain | Self::Left | Self::None => ratatui::widgets::BorderType::Plain,
-            Self::Rounded => ratatui::widgets::BorderType::Rounded,
-            Self::Double => ratatui::widgets::BorderType::Double,
-            Self::Thick => ratatui::widgets::BorderType::Thick,
+            Self::Plain | Self::Left | Self::None => ratatui::symbols::border::PLAIN,
+            Self::Rounded => ratatui::symbols::border::ROUNDED,
+            Self::Double => ratatui::symbols::border::DOUBLE,
+            Self::Thick => ratatui::symbols::border::THICK,
+            Self::Dashed => Set {
+                top_left: "┌",
+                top_right: "┐",
+                bottom_left: "└",
+                bottom_right: "┘",
+                vertical_left: "╎",
+                vertical_right: "╎",
+                horizontal_top: "╌",
+                horizontal_bottom: "╌",
+            },
+            Self::CurvedDashed => Set {
+                top_left: "╭",
+                top_right: "╮",
+                bottom_left: "╰",
+                bottom_right: "╯",
+                vertical_left: "╎",
+                vertical_right: "╎",
+                horizontal_top: "╌",
+                horizontal_bottom: "╌",
+            },
+            Self::Triple => Set {
+                top_left: "┌",
+                top_right: "┐",
+                bottom_left: "└",
+                bottom_right: "┘",
+                vertical_left: "┆",
+                vertical_right: "┆",
+                horizontal_top: "┄",
+                horizontal_bottom: "┄",
+            },
+            Self::Quadruple => Set {
+                top_left: "┌",
+                top_right: "┐",
+                bottom_left: "└",
+                bottom_right: "┘",
+                vertical_left: "┊",
+                vertical_right: "┊",
+                horizontal_top: "┈",
+                horizontal_bottom: "┈",
+            },
+            Self::HeavyDashed => Set {
+                top_left: "┏",
+                top_right: "┓",
+                bottom_left: "┗",
+                bottom_right: "┛",
+                vertical_left: "╏",
+                vertical_right: "╏",
+                horizontal_top: "╍",
+                horizontal_bottom: "╍",
+            },
+            Self::HeavyTriple => Set {
+                top_left: "┏",
+                top_right: "┓",
+                bottom_left: "┗",
+                bottom_right: "┛",
+                vertical_left: "┇",
+                vertical_right: "┇",
+                horizontal_top: "┅",
+                horizontal_bottom: "┅",
+            },
+            Self::HeavyQuadruple => Set {
+                top_left: "┏",
+                top_right: "┓",
+                bottom_left: "┗",
+                bottom_right: "┛",
+                vertical_left: "┋",
+                vertical_right: "┋",
+                horizontal_top: "┉",
+                horizontal_bottom: "┉",
+            },
         }
     }
 }
@@ -1609,7 +1706,7 @@ pub enum Element {
         align: Vec<Align>,
         #[serde(default)]
         navigation: OptionNavigation,
-        /// Border glyph style (`plain`, `rounded`, `double`, `thick`, `none`).
+        /// Border glyph style (solid, curved, or dashed).
         #[serde(default)]
         border: BorderStyle,
         /// Which sides to draw; independent of the glyph style.

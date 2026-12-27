@@ -30,14 +30,14 @@
         <label>[ &lt;ratl&gt;: dialog document ]</label>
         <label>Root element for a terminal dialog. Contains theme, symbols, hotkeys, layout elements, and buttons.</label>
         <label>Options: title, width, min-width, max-width, padding, gap, fullscreen, initial-focus, search-shortcut, enter-submits, buttons-align, border.</label>
-        <label>border is rounded (default), plain, double, thick, left, or none. none removes the bounding box and draws an unframed card.</label>
+        <label>border is rounded/curved (default), plain/square, double, thick, dashed, curved_dashed, triple, quadruple, heavy_dashed, heavy_triple, heavy_quadruple, left, or none. none removes the bounding box and draws an unframed card.</label>
         <table id="root-options" interactive="false" headers="option|type|description" height="9" border="rounded" borders="horizontal" padding="1">
             <row><cell>title</cell><cell>string</cell><cell>dialog title</cell></row>
             <row><cell>width</cell><cell>dimension</cell><cell>cells or percent</cell></row>
             <row><cell>min-width, max-width</cell><cell>integer</cell><cell>terminal width bounds</cell></row>
             <row><cell>padding, gap</cell><cell>integer</cell><cell>outer padding and element spacing</cell></row>
             <row><cell>fullscreen</cell><cell>boolean</cell><cell>use the terminal canvas</cell></row>
-            <row><cell>border</cell><cell>style</cell><cell>dialog frame or none</cell></row>
+            <row><cell>border</cell><cell>style</cell><cell>dialog frame; solid or dashed</cell></row>
             <row><cell>initial-focus</cell><cell>id</cell><cell>initial control or button focus</cell></row>
             <row><cell>buttons-align</cell><cell>left, center, right</cell><cell>footer alignment</cell></row>
             <row><cell>enter-submits</cell><cell>boolean</cell><cell>allow Enter to submit</cell></row>

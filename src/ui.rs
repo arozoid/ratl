@@ -69,7 +69,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .saturating_sub(padding.saturating_mul(2))
         .max(1);
     let mut prefiltered_options = HashMap::new();
-    let visible_children = apply_select_searches(
+    let filtered_children = apply_select_searches(
         &apply_text_filters(
             &visible_elements(&app.dialog.children, app, content_width),
             app,
@@ -79,6 +79,38 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         &mut prefiltered_options,
     );
     app.sync_filtered_selections(&prefiltered_options);
+
+    // Top-level footers are pinned to the terminal edges outside the dialog
+    // card, just like in boundless mode. Other children stay in the card.
+    let mut top_footers = Vec::new();
+    let mut bottom_footers = Vec::new();
+    let mut visible_children = Vec::new();
+    for child in &filtered_children {
+        match child {
+            Element::Footer { position, .. } => match position {
+                crate::model::FooterPosition::Top => top_footers.push(child.clone()),
+                crate::model::FooterPosition::Bottom => bottom_footers.push(child.clone()),
+            },
+            other => visible_children.push(other.clone()),
+        }
+    }
+    let top_height: u16 = top_footers
+        .iter()
+        .map(|footer| element_height(footer, area.width))
+        .fold(0_u16, u16::saturating_add);
+    let bottom_height: u16 = bottom_footers
+        .iter()
+        .map(|footer| element_height(footer, area.width))
+        .fold(0_u16, u16::saturating_add);
+    let canvas = Rect::new(
+        area.x,
+        area.y.saturating_add(top_height),
+        area.width,
+        area.height
+            .saturating_sub(top_height)
+            .saturating_sub(bottom_height),
+    );
+
     let natural_height = children_height(
         &visible_children,
         content_width,
@@ -93,22 +125,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .saturating_add(padding.saturating_mul(2))
         .saturating_add(footer_height);
     let max_height = if fullscreen || !framed {
-        area.height.max(1)
+        canvas.height.max(1)
     } else {
-        area.height.saturating_sub(2).max(1)
+        canvas.height.saturating_sub(2).max(1)
     };
     let height = if fullscreen {
-        area.height
+        canvas.height
     } else {
         desired_height
             .min(max_height)
-            .max(5.min(area.height))
-            .min(area.height)
+            .max(5.min(canvas.height))
+            .min(canvas.height)
     };
     let dialog_area = if fullscreen {
-        area
+        canvas
     } else {
-        center_rect(area, width, height)
+        center_rect(canvas, width, height)
     };
 
     let inner = if !framed {
@@ -122,7 +154,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         };
         let mut block = Block::default()
             .borders(sides)
-            .border_type(app.dialog.border.as_ratatui())
+            .border_set(app.dialog.border.as_border_set())
             .border_style(theme.border())
             .style(theme.base());
         if !app.dialog.title.is_empty() {
@@ -212,10 +244,37 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         })
     };
     let max_scroll = natural_height.saturating_sub(content_height);
+    let final_scroll = scroll.min(max_scroll);
+
+    if content_height > 0 {
+        let view_height = content_height.min(content_buffer.area.height);
+        let view_width = content_area.width.min(content_buffer.area.width);
+        for row in 0..view_height {
+            let source_y = final_scroll.saturating_add(row);
+            if source_y >= content_buffer.area.height {
+                break;
+            }
+            for column in 0..view_width {
+                let cell = content_buffer[(column, source_y)].clone();
+                frame.buffer_mut()[(content_area.x + column, content_area.y + row)] = cell;
+            }
+        }
+    }
+
+    let content_mouse_regions = context.mouse_regions.len();
+    render_pinned_footers(
+        &mut context,
+        area,
+        &top_footers,
+        &bottom_footers,
+        frame.buffer_mut(),
+    );
+
     let visible_options = std::mem::take(&mut context.visible_options);
     let mut mouse_regions = std::mem::take(&mut context.mouse_regions);
     let focus_rects = std::mem::take(&mut context.focus_rects);
     let menu_anchor = context.menu_anchor;
+    let menu_anchor_screen = context.menu_anchor_screen;
     drop(context);
     if let Some(position) = replacement_focus {
         app.focus = position;
@@ -223,11 +282,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.visible_options = visible_options;
     app.focus_rects = focus_rects;
     app.content_height = content_height;
-    app.scroll = scroll.min(max_scroll);
-    mouse_regions = mouse_regions
+    app.scroll = final_scroll;
+    let mapped_footer_regions =
+        mouse_regions.split_off(content_mouse_regions.min(mouse_regions.len()));
+    let mut mapped_content_regions: Vec<MouseRegion> = mouse_regions
         .into_iter()
         .filter_map(|mut region| {
-            let top = i32::from(content_area.y) + i32::from(region.area.y) - i32::from(app.scroll);
+            let top =
+                i32::from(content_area.y) + i32::from(region.area.y) - i32::from(final_scroll);
             let bottom = top + i32::from(region.area.height);
             let clipped_top = top.max(i32::from(content_area.y));
             let clipped_bottom = bottom.min(i32::from(content_area.bottom()));
@@ -243,21 +305,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Some(region)
         })
         .collect();
-
-    if content_height > 0 {
-        let view_height = content_height.min(content_buffer.area.height);
-        let view_width = content_area.width.min(content_buffer.area.width);
-        for row in 0..view_height {
-            let source_y = app.scroll.saturating_add(row);
-            if source_y >= content_buffer.area.height {
-                break;
-            }
-            for column in 0..view_width {
-                let cell = content_buffer[(column, source_y)].clone();
-                frame.buffer_mut()[(content_area.x + column, content_area.y + row)] = cell;
-            }
-        }
-    }
+    mapped_content_regions.extend(mapped_footer_regions);
+    let mut mouse_regions = mapped_content_regions;
 
     if let Some(error) = &app.validation_error {
         if content_area.height > 0 {
@@ -284,22 +333,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(anchor) = menu_anchor
         && let Some(open) = app.menu.clone()
     {
-        let top = i32::from(content_area.y) + i32::from(anchor.y) - i32::from(app.scroll);
-        let clipped_top = top.max(i32::from(content_area.y));
-        let visible = if top < i32::from(content_area.bottom()) {
-            (i32::from(content_area.bottom()) - clipped_top)
-                .min(i32::from(anchor.height))
-                .max(1) as u16
+        let frame_anchor = if menu_anchor_screen {
+            Some(anchor)
         } else {
-            0
+            let top = i32::from(content_area.y) + i32::from(anchor.y) - i32::from(final_scroll);
+            let clipped_top = top.max(i32::from(content_area.y));
+            if top < i32::from(content_area.bottom()) {
+                Some(Rect::new(
+                    content_area.x.saturating_add(anchor.x),
+                    clipped_top as u16,
+                    anchor.width.min(content_area.width),
+                    (i32::from(content_area.bottom()) - clipped_top)
+                        .min(i32::from(anchor.height))
+                        .max(1) as u16,
+                ))
+            } else {
+                None
+            }
         };
-        if visible > 0 {
-            let frame_anchor = Rect::new(
-                content_area.x.saturating_add(anchor.x),
-                clipped_top as u16,
-                anchor.width.min(content_area.width),
-                visible,
-            );
+        if let Some(frame_anchor) = frame_anchor {
             draw_button_menu(
                 frame.buffer_mut(),
                 frame_area,
@@ -355,6 +407,44 @@ fn first_inline_button_index(children: &[Element]) -> Option<usize> {
     let mut first = None;
     walk(children, &mut first);
     first
+}
+
+fn render_pinned_footers(
+    context: &mut RenderContext<'_>,
+    area: Rect,
+    top_footers: &[Element],
+    bottom_footers: &[Element],
+    buffer: &mut Buffer,
+) {
+    let mut top_y = area.y;
+    for footer in top_footers {
+        let height = element_height(footer, area.width);
+        if height == 0 {
+            continue;
+        }
+        let height = height.min(area.bottom().saturating_sub(top_y));
+        if height == 0 {
+            break;
+        }
+        let rect = Rect::new(area.x, top_y, area.width, height);
+        render_element(context, footer, rect, buffer);
+        top_y = top_y.saturating_add(height);
+    }
+    let mut bottom_edge = area.bottom();
+    for footer in bottom_footers.iter().rev() {
+        let height = element_height(footer, area.width);
+        if height == 0 {
+            continue;
+        }
+        let height = height.min(bottom_edge.saturating_sub(area.y));
+        if height == 0 {
+            break;
+        }
+        let y = bottom_edge.saturating_sub(height);
+        let rect = Rect::new(area.x, y, area.width, height);
+        render_element(context, footer, rect, buffer);
+        bottom_edge = y;
+    }
 }
 
 fn draw_boundless(frame: &mut Frame, app: &mut App) {
@@ -495,35 +585,13 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
     let content_mouse_regions = context.mouse_regions.len();
 
     // Footers stay pinned to the top/bottom edges of the terminal.
-    let mut top_y = area.y;
-    for footer in &top_footers {
-        let height = element_height(footer, area.width);
-        if height == 0 {
-            continue;
-        }
-        let height = height.min(area.bottom().saturating_sub(top_y));
-        if height == 0 {
-            break;
-        }
-        let rect = Rect::new(area.x, top_y, area.width, height);
-        render_element(&mut context, footer, rect, frame.buffer_mut());
-        top_y = top_y.saturating_add(height);
-    }
-    let mut bottom_edge = area.bottom();
-    for footer in bottom_footers.iter().rev() {
-        let height = element_height(footer, area.width);
-        if height == 0 {
-            continue;
-        }
-        let height = height.min(bottom_edge.saturating_sub(area.y));
-        if height == 0 {
-            break;
-        }
-        let y = bottom_edge.saturating_sub(height);
-        let rect = Rect::new(area.x, y, area.width, height);
-        render_element(&mut context, footer, rect, frame.buffer_mut());
-        bottom_edge = y;
-    }
+    render_pinned_footers(
+        &mut context,
+        area,
+        &top_footers,
+        &bottom_footers,
+        frame.buffer_mut(),
+    );
 
     let focus_rect = focused_control
         .as_deref()
@@ -770,7 +838,7 @@ fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderStyle::Rounded.as_ratatui())
+        .border_set(BorderStyle::Rounded.as_border_set())
         .border_style(theme.border())
         .style(theme.base());
     let local_area = Rect::new(0, 0, width, height);
@@ -1864,7 +1932,7 @@ fn render_layout(
     };
     let mut block = Block::default()
         .borders(sides)
-        .border_type(border.as_ratatui())
+        .border_set(border.as_border_set())
         .border_style(style.apply(context.app.dialog.theme.border()))
         .style(base);
     if let Some(title) = title
@@ -2219,7 +2287,7 @@ fn render_element(
             };
             let mut block = Block::default()
                 .borders(borders)
-                .border_type(border.as_ratatui())
+                .border_set(border.as_border_set())
                 .border_style(style.apply(context.app.dialog.theme.border()))
                 .style(base);
             if let Some(title) = title
@@ -4067,7 +4135,7 @@ fn draw_button_menu(
     Clear.render(popup, buffer);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderStyle::Rounded.as_ratatui())
+        .border_set(BorderStyle::Rounded.as_border_set())
         .border_style(app.dialog.theme.border())
         .style(app.dialog.theme.base());
     block.render(popup, buffer);
@@ -4534,7 +4602,7 @@ fn render_table(
     };
     let block = Block::default()
         .borders(sides)
-        .border_type(border.as_ratatui())
+        .border_set(border.as_border_set())
         .border_style(style.apply(context.app.dialog.theme.border()));
     let content = block.inner(area);
     block.render(area, buffer);
@@ -5540,6 +5608,72 @@ mod tests {
         assert_eq!(lines[0].chars().next(), Some('│'));
         assert!(lines[8].contains('─'));
         assert!(lines[9].contains("Done"));
+    }
+
+    #[test]
+    fn framed_dialog_pins_top_level_footer_outside_card() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "border": "square",
+            "title": "pick",
+            "padding": 1,
+            "buttons": [],
+            "children": [
+                {"type": "label", "text": "inside"},
+                {"type": "footer", "position": "bottom", "alignment": "center",
+                 "children": [{"type": "label", "text": "footer hint"}]}
+            ]
+        }))
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let lines = render_lines(&mut app, 40, 12);
+        let inside_row = lines
+            .iter()
+            .position(|line| line.contains("inside"))
+            .unwrap();
+        let footer_row = lines
+            .iter()
+            .position(|line| line.contains("footer hint"))
+            .unwrap();
+        assert_eq!(footer_row, 11);
+        assert!(inside_row < footer_row);
+        assert!(lines[footer_row].contains("footer hint"));
+        assert!(!lines[footer_row].contains('└'));
+        assert!(!lines[footer_row].contains('│'));
+        assert!(lines.iter().take(footer_row).any(|line| line.contains('└')));
+    }
+
+    #[test]
+    fn dashed_and_multi_dash_borders_render() {
+        let render = |border: &str| {
+            let dialog: Dialog = serde_json::from_value(serde_json::json!({
+                "border": border,
+                "title": "x",
+                "children": [{"type": "label", "text": "hi"}],
+                "buttons": []
+            }))
+            .unwrap();
+            let mut app = App::new(dialog).unwrap();
+            render_lines(&mut app, 24, 8).join("\n")
+        };
+        let square = render("square");
+        assert!(square.contains('┌'));
+        let curved = render("curved");
+        assert!(curved.contains('╭'));
+        let dashed = render("dashed");
+        assert!(dashed.contains('╌'));
+        assert!(dashed.contains('╎'));
+        let curved_dashed = render("curved_dashed");
+        assert!(curved_dashed.contains('╭'));
+        assert!(curved_dashed.contains('╌'));
+        let triple = render("triple");
+        assert!(triple.contains('┄'));
+        assert!(triple.contains('┆'));
+        let quadruple = render("quadruple");
+        assert!(quadruple.contains('┈'));
+        assert!(quadruple.contains('┊'));
+        let heavy = render("heavy_quadruple_dashed");
+        assert!(heavy.contains('┉'));
+        assert!(heavy.contains('┋'));
     }
 
     #[test]

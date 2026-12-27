@@ -20,7 +20,7 @@ Each element entry follows the same order: definition, options, value behavior, 
 
 Contains a theme, symbols, hotkeys, layout elements, and an optional footer. Global options include `title`, `width`, `min-width`, `max-width`, `padding`, `gap`, `fullscreen`, `initial-focus`, `search-shortcut`, `enter-submits`, `buttons-align`, and `border`.
 
-`border` accepts `rounded` (default), `plain`, `double`, `thick`, `left`, or `none`. `none` removes the bounding box and draws an unframed card.
+`border` accepts `rounded`/`curved` (default), `plain`/`square`, `double`, `thick`, `dashed`, `curved_dashed`, `triple`, `quadruple`, `heavy_dashed`, `heavy_triple`, `heavy_quadruple`, `left`, or `none`. `none` removes the bounding box and draws an unframed card. Top-level `<footer>` elements are pinned to the terminal edge outside the card; other children stay inside the card.
 
 ```xml
 <ratl title="settings" width="80%" min-width="60" padding="1" border="rounded">
@@ -45,7 +45,7 @@ A top-level `<layout>` replaces the centered dialog card and is positioned direc
 
 Options include `id`, `title`, `direction`, `border`, `x`, `y`, `width`, `height`, `align`, `justify`, `cross-align`, `padding`, `gap`, `style`, and `visibility`. Positions and sizes accept cells or percentages. Inline `<buttons>` inside a layout are added to dialog focus and actions.
 
-A `<footer>` pins a label or button row to the top or bottom edge. Options are `position` (`top` or `bottom`, default `bottom`), `alignment` (`left`, `center`, or `right`), `separator`, and `style`. Inline `<buttons>` are supported inside a footer.
+A `<footer>` pins a label or button row to the top or bottom edge. Options are `position` (`top` or `bottom`, default `bottom`), `alignment` (`left`, `center`, or `right`), `separator`, and `style`. Inline `<buttons>` are supported inside a footer. Top-level footers stay outside the centered dialog card as well as in boundless layout mode.
 
 ```xml
 <ratl border="none">

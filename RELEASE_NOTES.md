@@ -1,5 +1,16 @@
 # Releases
 
+`$ ratl v1.5.0`
+
+this release adds dashed and multi-dash border styles, pins top-level footers outside the dialog card, and resets filtered choices on every query edit.
+
+features:
+- new border styles: `square`/`plain`, `curved`/`rounded`, `double`, `thick`, `dashed`, `curved_dashed`, `triple`, `quadruple`, `heavy_dashed`, `heavy_triple`, and `heavy_quadruple`
+- top-level `<footer>` elements are pinned to the terminal edge outside centered cards, not only in boundless layouts
+- editing a connected filter input resets its choice list to the first visible match even when the visible order is unchanged
+
+https://github.com/arozoid/ratl/compare/v1.4.0...v1.5.0
+
 `$ ratl v1.4.0`
 
 this release adds while-typing hotkeys, reports which hotkey triggered an outcome, and keeps explicitly styled inputs unhighlighted when focused.

@@ -204,6 +204,10 @@ pub struct App {
     pub dropdown: Option<String>,
     /// Connected filter inputs: input id -> (target id, mode).
     filter_links: HashMap<String, (String, crate::model::SearchMode)>,
+    /// Filter targets whose query was just edited; the next draw resets the
+    /// choice selection to the first visible option even if the order stayed
+    /// the same (for example, adding a letter that every row already matches).
+    pending_filter_reset: HashSet<String>,
     /// Rendered content rects by element id, used by scroll hotkeys.
     pub focus_rects: HashMap<String, Rect>,
     /// Height of the visible content viewport on the last draw.
@@ -280,6 +284,7 @@ impl App {
             open_date: None,
             dropdown: None,
             filter_links,
+            pending_filter_reset: HashSet::new(),
             focus_rects: HashMap::new(),
             content_height: 0,
         };
@@ -308,7 +313,8 @@ impl App {
         for id in ids {
             let old = self.visible_options.get(&id);
             let new = visible.get(&id);
-            if old.is_none() && new.is_none() {
+            let query_changed = self.pending_filter_reset.remove(&id);
+            if old.is_none() && new.is_none() && !query_changed {
                 continue;
             }
             let order_changed = old != new;
@@ -321,14 +327,14 @@ impl App {
             let current = *selected;
             let target = match new {
                 Some(order) if !order.is_empty() => {
-                    if order_changed || !order.contains(&current) {
+                    if query_changed || order_changed || !order.contains(&current) {
                         Some(order[0])
                     } else {
                         None
                     }
                 }
                 Some(_) => None,
-                None if order_changed => Some(0),
+                None if query_changed || order_changed => Some(0),
                 None => None,
             };
             if let Some(target) = target {
@@ -2450,12 +2456,28 @@ impl App {
         if *readonly {
             return;
         }
-        let mut text = TextEdit {
-            value,
-            cursor,
-            max_length: *max_length,
+        let previous = value.clone();
+        let changed = {
+            let mut text = TextEdit {
+                value,
+                cursor,
+                max_length: *max_length,
+            };
+            edit(&mut text);
+            *text.value != previous
         };
-        edit(&mut text);
+        if changed {
+            let target = self
+                .filter_links
+                .get(&id)
+                .map(|(target, _)| target.clone())
+                .or_else(|| id.strip_prefix("__ratl_search_").map(str::to_owned));
+            if let Some(target) = target
+                && matches!(self.states.get(&target), Some(ControlState::Choice { .. }))
+            {
+                self.pending_filter_reset.insert(target);
+            }
+        }
     }
 }
 
@@ -3908,6 +3930,56 @@ mod tests {
 
     fn key_with(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn filtering_resets_choice_selection_even_when_order_is_unchanged() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "symbols": {"radio_selected":"▶","radio_unselected":" "},
+                "children": [
+                    {"type":"text","id":"query","filter":"pick"},
+                    {"type":"radio","id":"pick","options":["alpha","beta","gamma"],"selected":0,
+                     "activation":"immediate","start_unselected":false}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use serde_json::Value;
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("beta".into()))
+        );
+        // 'a' matches all three options, so the visible order does not change;
+        // editing the query must still jump back to the first match.
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        let mut visible = HashMap::new();
+        visible.insert("pick".to_owned(), vec![0, 1, 2]);
+        app.sync_filtered_selections(&visible);
+        app.visible_options = visible.clone();
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("alpha".into()))
+        );
+        // Moving afterwards is preserved across redraws without a query edit.
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.sync_filtered_selections(&visible);
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("beta".into()))
+        );
+        // Clearing the query also resets to the first row (the visible map is
+        // empty when no filter is active).
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        app.sync_filtered_selections(&HashMap::new());
+        app.visible_options.clear();
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("alpha".into()))
+        );
     }
 
     #[test]
