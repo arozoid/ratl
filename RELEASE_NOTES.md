@@ -2,7 +2,16 @@
 
 `$ ratl v1.3.3`
 
-this release makes empty filtered choice lists behave consistently.
+this release adds configurable dialog borders and hotkeys, boundless layouts, and refined dropdown selects.
+
+features:
+- `select` dropdowns (`dropdown="true"`) start collapsed and toggle with clicks or Esc; the search input is merged into the collapsed field and typing opens the popup
+- empty dropdown filters show all options up to `max-items`
+- `<hotkeys>` / `<hotkey>` configure global key combos such as `ctrl+s`, `ctrl+r`, `esc`, `enter`, `f2`, and `shift+tab` for quit, return, reset, focus, scroll, and move actions
+- `<ratl border="rounded|plain|double|thick|left|none">` customizes the dialog frame; `none` removes the bounding box
+- new `<layout>` elements draw boundless positioned panels directly on the terminal canvas, with percentages, alignment, justification, and inline buttons; multiple layouts are supported
+- new `<footer position="bottom" alignment="center" separator="true">` pins labels or buttons to a terminal edge with an optional separator
+- `ratl --schema` uses a boundless multi-layout reference with more available space
 
 fixes:
 - an empty filtered radio list reserves a row and shows `(no options)`

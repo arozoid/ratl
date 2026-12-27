@@ -18,10 +18,12 @@ Each element entry follows the same order: definition, options, value behavior, 
 
 ### `<ratl>`: dialog document
 
-Contains a theme, symbols, layout elements, and an optional footer. Global options include `title`, `width`, `min-width`, `max-width`, `padding`, `gap`, `fullscreen`, `initial-focus`, `search-shortcut`, `enter-submits`, and `buttons-align`.
+Contains a theme, symbols, hotkeys, layout elements, and an optional footer. Global options include `title`, `width`, `min-width`, `max-width`, `padding`, `gap`, `fullscreen`, `initial-focus`, `search-shortcut`, `enter-submits`, `buttons-align`, and `border`.
+
+`border` accepts `rounded` (default), `plain`, `double`, `thick`, `left`, or `none`. `none` removes the bounding box and draws an unframed card.
 
 ```xml
-<ratl title="settings" width="80%" min-width="60" padding="1">
+<ratl title="settings" width="80%" min-width="60" padding="1" border="rounded">
     <label>network settings</label>
 </ratl>
 ```
@@ -35,6 +37,45 @@ Containers group and place elements. Options vary by element and include `id`, `
     <text id="hostname" label="hostname" placeholder="example.local"/>
     <number id="port" label="port" value="22" min="1" max="65535"/>
 </fieldset>
+```
+
+### `<layout>` and `<footer>`: boundless layout
+
+A top-level `<layout>` replaces the centered dialog card and is positioned directly on the terminal canvas without an outer box. Multiple layouts can share the canvas.
+
+Options include `id`, `title`, `direction`, `border`, `x`, `y`, `width`, `height`, `align`, `justify`, `cross-align`, `padding`, `gap`, `style`, and `visibility`. Positions and sizes accept cells or percentages. Inline `<buttons>` inside a layout are added to dialog focus and actions.
+
+A `<footer>` pins a label or button row to the top or bottom edge. Options are `position` (`top` or `bottom`, default `bottom`), `alignment` (`left`, `center`, or `right`), `separator`, and `style`. Inline `<buttons>` are supported inside a footer.
+
+```xml
+<ratl border="none">
+    <layout id="side" x="0" y="0" width="30%" border="left" padding="1">
+        <label>navigation</label>
+    </layout>
+    <layout id="main" x="30%" y="0" width="70%" padding="1" gap="1">
+        <label>content</label>
+        <buttons>
+            <button label="close" action="cancel"/>
+        </buttons>
+    </layout>
+    <footer position="bottom" alignment="center" separator="true">
+        <label dim="true">esc cancels</label>
+    </footer>
+</ratl>
+```
+
+### `<hotkeys>` and `<hotkey>`: global shortcuts
+
+Hotkeys are resolved before control input. Each `<hotkey>` accepts `key`, `action`, and an optional `id` for element-targeted actions. Keys support combos such as `ctrl+s`, `ctrl+r`, `esc`, `enter`, `f2`, and `shift+tab`.
+
+Actions are `quit`/`exit`/`cancel`, `return`/`save`/`submit`, `reset`, `focus` (with `id`), `scroll` (with `id`), `move` (focus and scroll with `id`), `focus-next`, and `focus-previous`. Plain-letter bindings are ignored while typing in a text control.
+
+```xml
+<hotkeys>
+    <hotkey key="ctrl+s" action="return"/>
+    <hotkey key="ctrl+r" action="reset"/>
+    <hotkey key="f2" action="focus" id="username"/>
+</hotkeys>
 ```
 
 ### `<label>`, `<separator>`, `<spacer>`, `<image>`, `<progress>`: display
@@ -81,7 +122,7 @@ Both return JSON booleans and accept `id`, `label`, `checked`, `default`, `descr
 
 Both return the selected option value as a JSON string. Options are child `<option>` elements; each accepts optional `value`. Controls accept `id`, `label`, `selected`, `default`, `navigation`, `disabled`, and (for `select`) `search` (`contains` or `fuzzy`), `dropdown`, `max-items`, plus `search-style`/`search-*` styling for the filter input.
 
-`dropdown="true"` renders only a collapsed field until focused, then opens the option list as a modal popup (Esc closes the popup, Enter selects and submits). `max-items` limits how many option rows are visible at once.
+`dropdown="true"` shows a collapsed field by default. Click the field or start typing to open the option list as a modal popup; click the field again or press Esc to close it. The search input is merged into the collapsed field. An empty filter shows all options up to `max-items`, which limits how many option rows are visible at once.
 
 ```xml
 <select id="theme" label="theme" selected="0" search="contains" dropdown="true" max-items="8">
@@ -121,7 +162,7 @@ Options include `id`, `label`, `headers`, `interactive`, `selected`, `default`, 
 
 ### `<buttons>` and `<button>`: actions
 
-Buttons accept `id`, `action`, `kind`, `dropdown-on`, and an optional `<menu>` containing `<item>` elements. Actions are `submit`, `cancel`, `reset`, `reset:id`, `reset_box:id`, `focus:id`, `focus-next`, `focus-previous`, `submit:id`, and `toggle:id`.
+Buttons accept `id`, `action`, `kind`, `dropdown-on`, and an optional `<menu>` containing `<item>` elements. Actions are `submit`, `cancel`, `reset`, `reset:id`, `reset_box:id`, `focus:id`, `scroll:id`, `move:id`, `focus-next`, `focus-previous`, `submit:id`, and `toggle:id`. `return`/`save` alias `submit`, and `quit`/`exit` alias `cancel`.
 
 ```xml
 <buttons>
@@ -168,7 +209,7 @@ JSON uses the same element model as `.ratml`. Each child has a `type`; nested el
 
 ## keyboard and pointer
 
-Tab and Shift+Tab move focus. Arrow keys change choices and values. Space toggles boolean controls. Enter activates the focused control or button. Esc closes an open menu or date popup, then cancels. Page Up and Page Down scroll long dialogs. Mouse clicks focus and activate controls; wheel scrolling works in scrollable containers and code views.
+Tab and Shift+Tab move focus. Arrow keys change choices and values. Space toggles boolean controls. Enter activates the focused control or button. Esc closes an open menu, dropdown, or date popup, then cancels. Page Up and Page Down scroll long dialogs and boundless layouts. Mouse clicks focus and activate controls; wheel scrolling works in scrollable containers and code views.
 
 ## development
 

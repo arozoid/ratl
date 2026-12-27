@@ -5,7 +5,9 @@
   "description": "A declarative terminal dialog rendered by ratl.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["children"],
+  "required": [
+    "children"
+  ],
   "properties": {
     "$schema": {
       "type": "string"
@@ -20,8 +22,28 @@
     "symbols": {
       "$ref": "#/$defs/symbols"
     },
-    "initial_focus": { "type": "string", "description": "ID of the control or button focused when the dialog opens." },
-    "search_shortcut": { "type": "string", "minLength": 1, "maxLength": 1, "description": "Character shortcut to focus the active searchable box." },
+    "hotkeys": {
+      "type": "array",
+      "description": "Global keyboard shortcuts resolved before control input.",
+      "items": {
+        "$ref": "#/$defs/hotkey"
+      }
+    },
+    "border": {
+      "$ref": "#/$defs/border",
+      "default": "rounded",
+      "description": "Border of the centered dialog card; none removes the bounding box."
+    },
+    "initial_focus": {
+      "type": "string",
+      "description": "ID of the control or button focused when the dialog opens."
+    },
+    "search_shortcut": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1,
+      "description": "Character shortcut to focus the active searchable box."
+    },
     "width": {
       "$ref": "#/$defs/dimension"
     },
@@ -50,6 +72,22 @@
       "type": "boolean",
       "default": true,
       "description": "Allow Enter to submit the dialog or activate its focused button."
+    },
+    "gap": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Vertical gap between dialog children."
+    },
+    "buttons_align": {
+      "type": "string",
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ],
+      "default": "right",
+      "description": "Horizontal alignment of dialog buttons."
     },
     "children": {
       "type": "array",
@@ -104,31 +142,69 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "fg": { "$ref": "#/$defs/color" },
-        "bg": { "$ref": "#/$defs/color" },
-        "bold": { "type": "boolean" },
-        "italic": { "type": "boolean" },
-        "underlined": { "type": "boolean" },
-        "dim": { "type": "boolean" }
+        "fg": {
+          "$ref": "#/$defs/color"
+        },
+        "bg": {
+          "$ref": "#/$defs/color"
+        },
+        "bold": {
+          "type": "boolean"
+        },
+        "italic": {
+          "type": "boolean"
+        },
+        "underlined": {
+          "type": "boolean"
+        },
+        "dim": {
+          "type": "boolean"
+        }
       }
     },
     "theme": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "foreground": { "$ref": "#/$defs/color" },
-        "background": { "$ref": "#/$defs/color" },
-        "label": { "$ref": "#/$defs/color" },
-        "muted": { "$ref": "#/$defs/color" },
-        "border": { "$ref": "#/$defs/color" },
-        "title": { "$ref": "#/$defs/color" },
-        "accent": { "$ref": "#/$defs/color" },
-        "focus_foreground": { "$ref": "#/$defs/color" },
-        "focus_background": { "$ref": "#/$defs/color" },
-        "input_foreground": { "$ref": "#/$defs/color" },
-        "input_background": { "$ref": "#/$defs/color" },
-        "danger": { "$ref": "#/$defs/color" },
-        "error": { "$ref": "#/$defs/color" }
+        "foreground": {
+          "$ref": "#/$defs/color"
+        },
+        "background": {
+          "$ref": "#/$defs/color"
+        },
+        "label": {
+          "$ref": "#/$defs/color"
+        },
+        "muted": {
+          "$ref": "#/$defs/color"
+        },
+        "border": {
+          "$ref": "#/$defs/color"
+        },
+        "title": {
+          "$ref": "#/$defs/color"
+        },
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "focus_foreground": {
+          "$ref": "#/$defs/color"
+        },
+        "focus_background": {
+          "$ref": "#/$defs/color"
+        },
+        "input_foreground": {
+          "$ref": "#/$defs/color"
+        },
+        "input_background": {
+          "$ref": "#/$defs/color"
+        },
+        "danger": {
+          "$ref": "#/$defs/color"
+        },
+        "error": {
+          "$ref": "#/$defs/color"
+        }
       }
     },
     "symbols": {
@@ -136,23 +212,74 @@
       "description": "Text markers used by Ratl controls. Override these to match a terminal font or visual theme.",
       "additionalProperties": false,
       "properties": {
-        "checkbox_checked": {"type":"string", "default":"[x]"},
-        "checkbox_unchecked": {"type":"string", "default":"[ ]"},
-        "radio_selected": {"type":"string", "default":"(*)"},
-        "radio_unselected": {"type":"string", "default":"( )"},
-        "radio_cursor": {"type":"string", "default":">"},
-        "select_selected": {"type":"string", "default":"(*)"},
-        "select_unselected": {"type":"string", "default":"( )"},
-        "slider_left": {"type":"string", "default":"["},
-        "slider_right": {"type":"string", "default":"]"},
-        "slider_filled": {"type":"string", "default":"█"},
-        "slider_empty": {"type":"string", "default":"░"},
-        "button_left": {"type":"string", "default":"[ "},
-        "button_right": {"type":"string", "default":" ]"},
-        "scroll_up": {"type":"string", "default":"↑"},
-        "scroll_down": {"type":"string", "default":"↓"},
-        "text_cursor": {"type":"string", "default":"▏"},
-        "separator": {"type":"string", "default":"─"}
+        "checkbox_checked": {
+          "type": "string",
+          "default": "[x]"
+        },
+        "checkbox_unchecked": {
+          "type": "string",
+          "default": "[ ]"
+        },
+        "radio_selected": {
+          "type": "string",
+          "default": "(*)"
+        },
+        "radio_unselected": {
+          "type": "string",
+          "default": "( )"
+        },
+        "radio_cursor": {
+          "type": "string",
+          "default": ">"
+        },
+        "select_selected": {
+          "type": "string",
+          "default": "(*)"
+        },
+        "select_unselected": {
+          "type": "string",
+          "default": "( )"
+        },
+        "slider_left": {
+          "type": "string",
+          "default": "["
+        },
+        "slider_right": {
+          "type": "string",
+          "default": "]"
+        },
+        "slider_filled": {
+          "type": "string",
+          "default": "\u2588"
+        },
+        "slider_empty": {
+          "type": "string",
+          "default": "\u2591"
+        },
+        "button_left": {
+          "type": "string",
+          "default": "[ "
+        },
+        "button_right": {
+          "type": "string",
+          "default": " ]"
+        },
+        "scroll_up": {
+          "type": "string",
+          "default": "\u2191"
+        },
+        "scroll_down": {
+          "type": "string",
+          "default": "\u2193"
+        },
+        "text_cursor": {
+          "type": "string",
+          "default": "\u258f"
+        },
+        "separator": {
+          "type": "string",
+          "default": "\u2500"
+        }
       }
     },
     "dimension": {
@@ -169,23 +296,45 @@
     },
     "direction": {
       "type": "string",
-      "enum": ["column", "row"]
+      "enum": [
+        "column",
+        "row"
+      ]
     },
     "alignment": {
       "type": "string",
-      "enum": ["left", "center", "right"]
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ]
     },
     "vertical_alignment": {
       "type": "string",
-      "enum": ["top", "center", "bottom"]
+      "enum": [
+        "top",
+        "center",
+        "bottom"
+      ]
     },
     "image_fit": {
       "type": "string",
-      "enum": ["contain", "cover", "stretch"]
+      "enum": [
+        "contain",
+        "cover",
+        "stretch"
+      ]
     },
     "border": {
       "type": "string",
-      "enum": ["none", "plain", "rounded", "double", "thick", "left"]
+      "enum": [
+        "none",
+        "plain",
+        "rounded",
+        "double",
+        "thick",
+        "left"
+      ]
     },
     "choice_option": {
       "anyOf": [
@@ -195,10 +344,16 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["label"],
+          "required": [
+            "label"
+          ],
           "properties": {
-            "label": { "type": "string" },
-            "value": { "type": "string" }
+            "label": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
           }
         }
       ]
@@ -206,18 +361,29 @@
     "button": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["label"],
+      "required": [
+        "label"
+      ],
       "properties": {
-        "id": { "type": "string" },
-        "label": { "type": "string", "minLength": 1 },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
         "action": {
           "type": "string",
-          "enum": ["submit", "cancel", "reset"],
-          "default": "submit"
+          "default": "submit",
+          "description": "submit/return/save, cancel/quit/exit, reset, reset:id, reset_box:id, focus:id, scroll:id, move:id, focus-next, focus-previous, submit:id, toggle:id"
         },
         "kind": {
           "type": "string",
-          "enum": ["normal", "primary", "danger"],
+          "enum": [
+            "normal",
+            "primary",
+            "danger"
+          ],
           "default": "normal"
         }
       }
@@ -225,229 +391,694 @@
     "label": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "text"],
+      "required": [
+        "type",
+        "text"
+      ],
       "properties": {
-        "type": { "const": "label" },
-        "text": { "type": "string" },
-        "style": { "$ref": "#/$defs/style" },
-        "align": { "$ref": "#/$defs/alignment" }
+        "type": {
+          "const": "label"
+        },
+        "text": {
+          "type": "string"
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "align": {
+          "$ref": "#/$defs/alignment"
+        }
       }
     },
     "separator": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
-        "type": { "const": "separator" },
-        "style": { "$ref": "#/$defs/style" }
+        "type": {
+          "const": "separator"
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
       }
     },
     "spacer": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
-        "type": { "const": "spacer" },
-        "height": { "type": "integer", "minimum": 0, "default": 1 }
+        "type": {
+          "const": "spacer"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1
+        }
       }
     },
     "image": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "path"],
+      "required": [
+        "type",
+        "path"
+      ],
       "properties": {
-        "type": { "const": "image" },
-        "path": { "type": "string", "minLength": 1 },
-        "height": { "type": "integer", "minimum": 1, "default": 12 },
-        "width": { "$ref": "#/$defs/dimension" },
-        "fit": { "$ref": "#/$defs/image_fit" },
-        "align": { "$ref": "#/$defs/alignment" },
-        "valign": { "$ref": "#/$defs/vertical_alignment" },
-        "alt": { "type": "string" },
-        "style": { "$ref": "#/$defs/style" }
+        "type": {
+          "const": "image"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 12
+        },
+        "width": {
+          "$ref": "#/$defs/dimension"
+        },
+        "fit": {
+          "$ref": "#/$defs/image_fit"
+        },
+        "align": {
+          "$ref": "#/$defs/alignment"
+        },
+        "valign": {
+          "$ref": "#/$defs/vertical_alignment"
+        },
+        "alt": {
+          "type": "string"
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
       }
     },
     "box": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
-        "type": { "const": "box" },
-        "id": { "type": "string", "minLength": 1 },
-        "title": { "type": "string" },
-        "search": { "type": "string", "enum": ["none", "fuzzy", "contains"], "default": "none", "description": "Adds a text field that filters child elements by their labels, IDs, titles, and choice labels." },
-        "search_style": { "$ref": "#/$defs/style", "description": "Style for the search input." },
-        "direction": { "$ref": "#/$defs/direction" },
-        "border": { "$ref": "#/$defs/border" },
-        "width": { "type": ["integer", "string"], "description": "Fixed width when this box is a child of a row; flexible siblings share the rest." },
-        "padding": { "type": "integer", "minimum": 0, "default": 1 },
-        "gap": { "type": "integer", "minimum": 0, "default": 0 },
-        "style": { "$ref": "#/$defs/style" },
+        "type": {
+          "const": "box"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string",
+          "enum": [
+            "none",
+            "fuzzy",
+            "contains"
+          ],
+          "default": "none",
+          "description": "Adds a text field that filters child elements by their labels, IDs, titles, and choice labels."
+        },
+        "search_style": {
+          "$ref": "#/$defs/style",
+          "description": "Style for the search input."
+        },
+        "direction": {
+          "$ref": "#/$defs/direction"
+        },
+        "border": {
+          "$ref": "#/$defs/border"
+        },
+        "width": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "description": "Fixed width when this box is a child of a row; flexible siblings share the rest."
+        },
+        "padding": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1
+        },
+        "gap": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
         "children": {
           "type": "array",
-          "items": { "$ref": "#/$defs/element" }
+          "items": {
+            "$ref": "#/$defs/element"
+          }
         }
       }
     },
     "row": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
-        "type": { "const": "row" },
-        "gap": { "type": "integer", "minimum": 0, "default": 0 },
+        "type": {
+          "const": "row"
+        },
+        "gap": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
         "children": {
           "type": "array",
-          "items": { "$ref": "#/$defs/element" }
+          "items": {
+            "$ref": "#/$defs/element"
+          }
         }
       }
     },
     "column": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
-        "type": { "const": "column" },
-        "gap": { "type": "integer", "minimum": 0, "default": 0 },
+        "type": {
+          "const": "column"
+        },
+        "gap": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
         "children": {
           "type": "array",
-          "items": { "$ref": "#/$defs/element" }
+          "items": {
+            "$ref": "#/$defs/element"
+          }
         }
       }
     },
     "grid": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
-        "type": { "const": "grid" },
-        "columns": { "type": "integer", "minimum": 1, "default": 2 },
-        "column_gap": { "type": "integer", "minimum": 0, "default": 0 },
-        "row_gap": { "type": "integer", "minimum": 0, "default": 0 },
+        "type": {
+          "const": "grid"
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2
+        },
+        "column_gap": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "row_gap": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
         "children": {
           "type": "array",
-          "items": { "$ref": "#/$defs/element" }
+          "items": {
+            "$ref": "#/$defs/element"
+          }
         }
       }
     },
     "checkbox": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "id", "label"],
+      "required": [
+        "type",
+        "id",
+        "label"
+      ],
       "properties": {
-        "type": { "const": "checkbox" },
-        "id": { "type": "string", "minLength": 1 },
-        "label": { "type": "string" },
-        "checked": { "type": "boolean", "default": false },
-        "style": { "$ref": "#/$defs/style" }
+        "type": {
+          "const": "checkbox"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "checked": {
+          "type": "boolean",
+          "default": false
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
       }
     },
     "radio": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "id", "options"],
+      "required": [
+        "type",
+        "id",
+        "options"
+      ],
       "properties": {
-        "type": { "const": "radio" },
-        "id": { "type": "string", "minLength": 1 },
-        "label": { "type": "string" },
+        "type": {
+          "const": "radio"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
         "options": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/choice_option" }
+          "items": {
+            "$ref": "#/$defs/choice_option"
+          }
         },
-        "selected": { "type": "integer", "minimum": 0, "default": 0 },
+        "selected": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
         "navigation": {
           "type": "string",
-          "enum": ["focus", "options", "options_then_focus"],
+          "enum": [
+            "focus",
+            "options",
+            "options_then_focus"
+          ],
           "default": "options_then_focus",
           "description": "Control Up/Down behavior: move focus, wrap through options, or move through options and hand focus off at either end."
         },
         "activation": {
           "type": "string",
-          "enum": ["enter", "change", "immediate"],
+          "enum": [
+            "enter",
+            "change",
+            "immediate"
+          ],
           "default": "enter",
           "description": "With enter, arrow keys move a preview and Enter commits it. Change commits immediately. Immediate also submits on mouse selection."
         },
-        "exit_on_enter": { "type": "boolean", "default": false, "description": "Submit the dialog when a radio option is committed with Enter or a mouse click." },
-        "start_unselected": { "type": "boolean", "default": true, "description": "Hide the selected marker until the user commits an option with Enter." },
-        "style": { "$ref": "#/$defs/style" }
+        "exit_on_enter": {
+          "type": "boolean",
+          "default": false,
+          "description": "Submit the dialog when a radio option is committed with Enter or a mouse click."
+        },
+        "start_unselected": {
+          "type": "boolean",
+          "default": true,
+          "description": "Hide the selected marker until the user commits an option with Enter."
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
       }
     },
     "text": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "id"],
+      "required": [
+        "type",
+        "id"
+      ],
       "properties": {
-        "type": { "const": "text" },
-        "id": { "type": "string", "minLength": 1 },
-        "label": { "type": "string" },
-        "value": { "type": "string", "default": "" },
-        "placeholder": { "type": "string" },
-        "password": { "type": "boolean", "default": false },
-        "max_length": { "type": "integer", "minimum": 1 },
-        "filter": { "type": "string", "minLength": 1, "description": "Id of another control or container to filter as this input changes (each line of a textarea is a separate term)." },
-        "filter_mode": { "type": "string", "enum": ["none", "contains", "fuzzy"], "default": "contains", "description": "How text in this input matches items of the filtered target." },
-        "style": { "$ref": "#/$defs/style" }
+        "type": {
+          "const": "text"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "default": ""
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "password": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "filter": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Id of another control or container to filter as this input changes (each line of a textarea is a separate term)."
+        },
+        "filter_mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "contains",
+            "fuzzy"
+          ],
+          "default": "contains",
+          "description": "How text in this input matches items of the filtered target."
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
       }
     },
     "select": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "id", "options"],
+      "required": [
+        "type",
+        "id",
+        "options"
+      ],
       "properties": {
-        "type": { "const": "select" },
-        "id": { "type": "string", "minLength": 1 },
-        "label": { "type": "string" },
+        "type": {
+          "const": "select"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
         "options": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/choice_option" }
+          "items": {
+            "$ref": "#/$defs/choice_option"
+          }
         },
-        "selected": { "type": "integer", "minimum": 0, "default": 0 },
+        "selected": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
         "navigation": {
           "type": "string",
-          "enum": ["focus", "options", "options_then_focus"],
+          "enum": [
+            "focus",
+            "options",
+            "options_then_focus"
+          ],
           "default": "options_then_focus",
           "description": "Control Up/Down behavior: move focus, wrap through options, or move through options and hand focus off at either end."
         },
-        "search": { "type": "string", "enum": ["none", "contains", "fuzzy"], "default": "none", "description": "Adds an inline filter input for the option list." },
-        "dropdown": { "type": "boolean", "default": false, "description": "Show only a collapsed field until focused, then open the option list as a modal popup." },
-        "max_items": { "type": "integer", "minimum": 1, "description": "Maximum number of visible option rows." },
-        "search_style": { "$ref": "#/$defs/style", "description": "Style for the search input." },
-        "style": { "$ref": "#/$defs/style" }
+        "search": {
+          "type": "string",
+          "enum": [
+            "none",
+            "contains",
+            "fuzzy"
+          ],
+          "default": "none",
+          "description": "Adds an inline filter input for the option list."
+        },
+        "dropdown": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show a collapsed field by default; click or type to open the option list as a modal popup, and click again or press Esc to close. Search input is merged into the collapsed field."
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of visible option rows."
+        },
+        "search_style": {
+          "$ref": "#/$defs/style",
+          "description": "Style for the search input."
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
       }
     },
     "slider": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "id"],
+      "required": [
+        "type",
+        "id"
+      ],
       "properties": {
-        "type": { "const": "slider" },
-        "id": { "type": "string", "minLength": 1 },
-        "label": { "type": "string" },
-        "min": { "type": "integer", "default": 0 },
-        "max": { "type": "integer", "default": 100 },
-        "step": { "type": "integer", "minimum": 1, "default": 1 },
-        "value": { "type": "integer" },
-        "style": { "$ref": "#/$defs/style" }
+        "type": {
+          "const": "slider"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "min": {
+          "type": "integer",
+          "default": 0
+        },
+        "max": {
+          "type": "integer",
+          "default": 100
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "value": {
+          "type": "integer"
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
       }
     },
     "element": {
       "oneOf": [
-        { "$ref": "#/$defs/label" },
-        { "$ref": "#/$defs/separator" },
-        { "$ref": "#/$defs/spacer" },
-        { "$ref": "#/$defs/image" },
-        { "$ref": "#/$defs/box" },
-        { "$ref": "#/$defs/row" },
-        { "$ref": "#/$defs/column" },
-        { "$ref": "#/$defs/grid" },
-        { "$ref": "#/$defs/checkbox" },
-        { "$ref": "#/$defs/radio" },
-        { "$ref": "#/$defs/text" },
-        { "$ref": "#/$defs/select" },
-        { "$ref": "#/$defs/slider" }
+        {
+          "$ref": "#/$defs/label"
+        },
+        {
+          "$ref": "#/$defs/separator"
+        },
+        {
+          "$ref": "#/$defs/spacer"
+        },
+        {
+          "$ref": "#/$defs/image"
+        },
+        {
+          "$ref": "#/$defs/box"
+        },
+        {
+          "$ref": "#/$defs/row"
+        },
+        {
+          "$ref": "#/$defs/column"
+        },
+        {
+          "$ref": "#/$defs/grid"
+        },
+        {
+          "$ref": "#/$defs/checkbox"
+        },
+        {
+          "$ref": "#/$defs/radio"
+        },
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "$ref": "#/$defs/select"
+        },
+        {
+          "$ref": "#/$defs/slider"
+        },
+        {
+          "$ref": "#/$defs/layout"
+        },
+        {
+          "$ref": "#/$defs/footer"
+        }
       ]
+    },
+    "hotkey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "action"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Key or combo such as ctrl+s, ctrl+r, esc, enter, f2, or shift+tab."
+        },
+        "action": {
+          "type": "string",
+          "description": "quit/exit/cancel, return/save/submit, reset, focus, scroll, move, focus-next, focus-previous."
+        },
+        "id": {
+          "type": "string",
+          "description": "Target element id for focus, scroll, or move actions."
+        }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "layout"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "direction": {
+          "$ref": "#/$defs/direction"
+        },
+        "border": {
+          "$ref": "#/$defs/border"
+        },
+        "x": {
+          "$ref": "#/$defs/dimension"
+        },
+        "y": {
+          "$ref": "#/$defs/dimension"
+        },
+        "width": {
+          "$ref": "#/$defs/dimension"
+        },
+        "height": {
+          "$ref": "#/$defs/dimension"
+        },
+        "align": {
+          "$ref": "#/$defs/alignment"
+        },
+        "justify": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "space_between",
+            "space_around"
+          ]
+        },
+        "cross_align": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "stretch"
+          ]
+        },
+        "padding": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 0
+        },
+        "gap": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/button"
+          }
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/element"
+          }
+        }
+      }
+    },
+    "footer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "footer"
+        },
+        "position": {
+          "type": "string",
+          "enum": [
+            "top",
+            "bottom"
+          ],
+          "default": "bottom"
+        },
+        "alignment": {
+          "$ref": "#/$defs/alignment"
+        },
+        "separator": {
+          "type": "boolean",
+          "default": false
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/button"
+          }
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/element"
+          }
+        }
+      }
     }
   }
 }

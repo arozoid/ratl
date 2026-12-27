@@ -15,8 +15,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::{App, ControlState, LoadedImage, MouseRegion, MouseTarget, OpenMenu};
 use crate::graphs;
 use crate::model::{
-    Align, BorderStyle, ButtonKind, CrossAlign, Direction, Element, ImageFit, Justify, SearchMode,
-    Spacing, StyleSpec, TableBorders, TextKind, VerticalAlign,
+    Align, BorderStyle, ButtonKind, CrossAlign, Dimension, Direction, Element, ImageFit, Justify,
+    SearchMode, Spacing, StyleSpec, TableBorders, TextKind, VerticalAlign,
 };
 
 /// A select shows a scrolling window instead of the whole list. Eight options
@@ -34,16 +34,36 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let theme = &app.dialog.theme;
     frame.buffer_mut().set_style(area, theme.base());
+    if app
+        .dialog
+        .children
+        .iter()
+        .any(|element| matches!(element, Element::Layout { .. }))
+    {
+        draw_boundless(frame, app);
+        return;
+    }
 
     let fullscreen = app.dialog.fullscreen;
+    let framed = !fullscreen && app.dialog.border != BorderStyle::None;
     let width = if fullscreen {
         area.width
     } else {
         dialog_width(app, area.width)
     };
     let padding = app.dialog.padding;
-    let frame_width = if fullscreen { 0 } else { 2 };
-    let frame_height = if fullscreen { 0 } else { 2 };
+    let frame_width = if !framed {
+        0
+    } else if app.dialog.border == BorderStyle::Left {
+        1
+    } else {
+        2
+    };
+    let frame_height = if framed && app.dialog.border != BorderStyle::Left {
+        2
+    } else {
+        0
+    };
     let content_width = width
         .saturating_sub(frame_width)
         .saturating_sub(padding.saturating_mul(2))
@@ -64,12 +84,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Direction::Column,
         app.dialog.gap,
     );
-    let footer_height = if app.dialog.buttons.is_empty() { 0 } else { 2 };
+    let footer_buttons =
+        first_inline_button_index(&app.dialog.children).unwrap_or(app.dialog.buttons.len());
+    let footer_height = if footer_buttons == 0 { 0 } else { 2 };
     let desired_height = natural_height
         .saturating_add(frame_height)
         .saturating_add(padding.saturating_mul(2))
         .saturating_add(footer_height);
-    let max_height = if fullscreen {
+    let max_height = if fullscreen || !framed {
         area.height.max(1)
     } else {
         area.height.saturating_sub(2).max(1)
@@ -88,13 +110,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         center_rect(area, width, height)
     };
 
-    let inner = if fullscreen {
+    let inner = if !framed {
         frame.buffer_mut().set_style(dialog_area, theme.base());
+        Clear.render(dialog_area, frame.buffer_mut());
         dialog_area
     } else {
+        let sides = match app.dialog.border {
+            BorderStyle::Left => Borders::LEFT,
+            _ => Borders::ALL,
+        };
         let mut block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderStyle::Rounded.as_ratatui())
+            .borders(sides)
+            .border_type(app.dialog.border.as_ratatui())
             .border_style(theme.border())
             .style(theme.base());
         if !app.dialog.title.is_empty() {
@@ -112,7 +139,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         horizontal: padding,
         vertical: padding,
     });
-    let footer_height = if app.dialog.buttons.is_empty() { 0 } else { 2 };
+    let footer_height = if footer_buttons == 0 { 0 } else { 2 };
     let content_height = inner.height.saturating_sub(footer_height);
     let content_area = Rect {
         x: inner.x,
@@ -132,12 +159,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     content_buffer.set_style(content_buffer.area, theme.base());
 
     let focused_control = app.focused_control().map(str::to_owned);
+    let frame_area = frame.area();
     let mut context = RenderContext {
         app,
         focused_control: focused_control.as_deref(),
         focus_rects: HashMap::new(),
         mouse_regions: Vec::new(),
         visible_options: prefiltered_options,
+        menu_anchor: None,
+        menu_anchor_screen: false,
     };
     render_children(
         &mut context,
@@ -183,11 +213,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let max_scroll = natural_height.saturating_sub(content_height);
     let visible_options = std::mem::take(&mut context.visible_options);
     let mut mouse_regions = std::mem::take(&mut context.mouse_regions);
+    let focus_rects = std::mem::take(&mut context.focus_rects);
+    let menu_anchor = context.menu_anchor;
     drop(context);
     if let Some(position) = replacement_focus {
         app.focus = position;
     }
     app.visible_options = visible_options;
+    app.focus_rects = focus_rects;
+    app.content_height = content_height;
     app.scroll = scroll.min(max_scroll);
     mouse_regions = mouse_regions
         .into_iter()
@@ -246,8 +280,37 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
     }
 
-    if !app.dialog.buttons.is_empty() {
-        let frame_area = frame.area();
+    if let Some(anchor) = menu_anchor
+        && let Some(open) = app.menu.clone()
+    {
+        let top = i32::from(content_area.y) + i32::from(anchor.y) - i32::from(app.scroll);
+        let clipped_top = top.max(i32::from(content_area.y));
+        let visible = if top < i32::from(content_area.bottom()) {
+            (i32::from(content_area.bottom()) - clipped_top)
+                .min(i32::from(anchor.height))
+                .max(1) as u16
+        } else {
+            0
+        };
+        if visible > 0 {
+            let frame_anchor = Rect::new(
+                content_area.x.saturating_add(anchor.x),
+                clipped_top as u16,
+                anchor.width.min(content_area.width),
+                visible,
+            );
+            draw_button_menu(
+                frame.buffer_mut(),
+                frame_area,
+                frame_anchor,
+                app,
+                &open,
+                &mut mouse_regions,
+            );
+        }
+    }
+
+    if footer_buttons > 0 {
         draw_buttons(
             frame.buffer_mut(),
             frame_area,
@@ -261,8 +324,364 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.mouse_regions = mouse_regions;
 }
 
-/// Render an open `select.dropdown` as a focused modal popup anchored to the
-/// collapsed control, so options only appear while it has focus.
+fn first_inline_button_index(children: &[Element]) -> Option<usize> {
+    fn walk(children: &[Element], first: &mut Option<usize>) {
+        for element in children {
+            match element {
+                Element::Layout {
+                    button_indices,
+                    children,
+                    ..
+                }
+                | Element::Footer {
+                    button_indices,
+                    children,
+                    ..
+                } => {
+                    if let Some(&index) = button_indices.first() {
+                        *first = Some(first.map_or(index, |current| current.min(index)));
+                    }
+                    walk(children, first);
+                }
+                _ => {
+                    if let Some(children) = element.children() {
+                        walk(children, first);
+                    }
+                }
+            }
+        }
+    }
+    let mut first = None;
+    walk(children, &mut first);
+    first
+}
+
+fn draw_boundless(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    let base_style = app.dialog.theme.base();
+    let error_color = app.dialog.theme.error.0;
+    {
+        let buffer = frame.buffer_mut();
+        buffer.set_style(area, base_style);
+    }
+    Clear.render(area, frame.buffer_mut());
+
+    let mut prefiltered_options = HashMap::new();
+    let visible_children = apply_select_searches(
+        &apply_text_filters(
+            &visible_elements(&app.dialog.children, app, area.width),
+            app,
+            &mut prefiltered_options,
+        ),
+        app,
+        &mut prefiltered_options,
+    );
+
+    let mut top_footers = Vec::new();
+    let mut bottom_footers = Vec::new();
+    let mut flow = Vec::new();
+    let mut layouts = Vec::new();
+    for child in &visible_children {
+        match child {
+            Element::Footer { position, .. } => match position {
+                crate::model::FooterPosition::Top => top_footers.push(child.clone()),
+                crate::model::FooterPosition::Bottom => bottom_footers.push(child.clone()),
+            },
+            Element::Layout { .. } => layouts.push(child.clone()),
+            other => flow.push(other.clone()),
+        }
+    }
+    let top_height: u16 = top_footers
+        .iter()
+        .map(|footer| element_height(footer, area.width))
+        .fold(0_u16, u16::saturating_add);
+    let bottom_height: u16 = bottom_footers
+        .iter()
+        .map(|footer| element_height(footer, area.width))
+        .fold(0_u16, u16::saturating_add);
+    let canvas = Rect::new(
+        area.x,
+        area.y.saturating_add(top_height),
+        area.width,
+        area.height
+            .saturating_sub(top_height)
+            .saturating_sub(bottom_height),
+    );
+
+    // Resolve layout rectangles relative to the scrollable canvas.
+    let mut layout_rects: Vec<(usize, Rect)> = Vec::new();
+    let mut content_bottom =
+        children_height(&flow, canvas.width, Direction::Column, app.dialog.gap);
+    for (index, layout) in layouts.iter().enumerate() {
+        let Element::Layout {
+            x,
+            y,
+            width,
+            height,
+            align,
+            justify,
+            ..
+        } = layout
+        else {
+            continue;
+        };
+        if canvas.width == 0 {
+            break;
+        }
+        let resolved_width = width
+            .map(|value| value.resolve(canvas.width))
+            .unwrap_or(canvas.width)
+            .clamp(1, canvas.width);
+        let resolved_height = match height {
+            Some(value) => value.resolve(canvas.height).clamp(1, canvas.height),
+            None => layout_natural_height(layout, resolved_width).max(1),
+        };
+        let resolved_x = match x {
+            Some(value) => value.resolve(canvas.width),
+            None => match align {
+                Align::Center => canvas.width.saturating_sub(resolved_width) / 2,
+                Align::Right => canvas.width.saturating_sub(resolved_width),
+                Align::Left => 0,
+            },
+        }
+        .min(canvas.width.saturating_sub(resolved_width));
+        let resolved_y = match y {
+            Some(value) => value.resolve(canvas.height),
+            None => match justify {
+                Justify::Center => canvas.height.saturating_sub(resolved_height) / 2,
+                Justify::End => canvas.height.saturating_sub(resolved_height),
+                _ => 0,
+            },
+        };
+        let bottom = resolved_y.saturating_add(resolved_height);
+        content_bottom = content_bottom.max(bottom);
+        layout_rects.push((
+            index,
+            Rect::new(resolved_x, resolved_y, resolved_width, resolved_height),
+        ));
+    }
+    let content_height = content_bottom.max(canvas.height).max(1);
+    let mut content_buffer = Buffer::empty(Rect::new(0, 0, canvas.width.max(1), content_height));
+    content_buffer.set_style(content_buffer.area, base_style);
+
+    let focused_control = app.focused_control().map(str::to_owned);
+    let mut context = RenderContext {
+        app,
+        focused_control: focused_control.as_deref(),
+        focus_rects: HashMap::new(),
+        mouse_regions: Vec::new(),
+        visible_options: prefiltered_options,
+        menu_anchor: None,
+        menu_anchor_screen: false,
+    };
+    if !flow.is_empty() && canvas.width > 0 && canvas.height > 0 {
+        render_children(
+            &mut context,
+            &flow,
+            Rect::new(0, 0, canvas.width, content_height),
+            Direction::Column,
+            app.dialog.gap,
+            &mut content_buffer,
+        );
+    }
+    for (index, rect) in &layout_rects {
+        if *index >= layouts.len() || rect.width == 0 || rect.height == 0 {
+            continue;
+        }
+        render_element(&mut context, &layouts[*index], *rect, &mut content_buffer);
+    }
+    let content_mouse_regions = context.mouse_regions.len();
+
+    // Footers stay pinned to the top/bottom edges of the terminal.
+    let mut top_y = area.y;
+    for footer in &top_footers {
+        let height = element_height(footer, area.width);
+        if height == 0 {
+            continue;
+        }
+        let height = height.min(area.bottom().saturating_sub(top_y));
+        if height == 0 {
+            break;
+        }
+        let rect = Rect::new(area.x, top_y, area.width, height);
+        render_element(&mut context, footer, rect, frame.buffer_mut());
+        top_y = top_y.saturating_add(height);
+    }
+    let mut bottom_edge = area.bottom();
+    for footer in bottom_footers.iter().rev() {
+        let height = element_height(footer, area.width);
+        if height == 0 {
+            continue;
+        }
+        let height = height.min(bottom_edge.saturating_sub(area.y));
+        if height == 0 {
+            break;
+        }
+        let y = bottom_edge.saturating_sub(height);
+        let rect = Rect::new(area.x, y, area.width, height);
+        render_element(&mut context, footer, rect, frame.buffer_mut());
+        bottom_edge = y;
+    }
+
+    let focus_rect = focused_control
+        .as_deref()
+        .and_then(|id| context.focus_rects.get(id).copied());
+    let replacement_focus = if focused_control
+        .as_deref()
+        .is_some_and(|id| !context.focus_rects.contains_key(id))
+    {
+        app.focusables.iter().position(|target| match target {
+            crate::app::FocusTarget::Control(id) => {
+                context.focus_rects.contains_key(id)
+                    && context.app.control_visible(id)
+                    && context.app.control_enabled(id)
+            }
+            crate::app::FocusTarget::Button(_) => true,
+        })
+    } else {
+        None
+    };
+    let scroll = if app.manual_scroll {
+        app.scroll
+    } else {
+        focus_rect.map_or(app.scroll, |rect| {
+            let mut scroll = app.scroll;
+            if rect.y < scroll {
+                scroll = rect.y;
+            }
+            if rect.bottom() > scroll.saturating_add(canvas.height) {
+                scroll = rect.bottom().saturating_sub(canvas.height);
+            }
+            scroll
+        })
+    };
+    let max_scroll = content_height.saturating_sub(canvas.height);
+    let scroll = scroll.min(max_scroll);
+    let visible_options = std::mem::take(&mut context.visible_options);
+    let mut mouse_regions = std::mem::take(&mut context.mouse_regions);
+    let focus_rects = std::mem::take(&mut context.focus_rects);
+    let menu_anchor = context.menu_anchor;
+    let menu_anchor_screen = context.menu_anchor_screen;
+    drop(context);
+    if let Some(position) = replacement_focus {
+        app.focus = position;
+    }
+    app.visible_options = visible_options;
+    app.focus_rects = focus_rects;
+    app.content_height = canvas.height;
+    app.scroll = scroll;
+
+    let mut footer_mouse_regions =
+        mouse_regions.split_off(content_mouse_regions.min(mouse_regions.len()));
+    let mut mapped_regions: Vec<MouseRegion> = mouse_regions
+        .into_iter()
+        .filter_map(|mut region| {
+            let top = i32::from(canvas.y) + i32::from(region.area.y) - i32::from(scroll);
+            let bottom = top + i32::from(region.area.height);
+            let clipped_top = top.max(i32::from(canvas.y));
+            let clipped_bottom = bottom.min(i32::from(canvas.bottom()));
+            let left = i32::from(canvas.x) + i32::from(region.area.x);
+            let right = left + i32::from(region.area.width);
+            let clipped_left = left.max(i32::from(canvas.x));
+            let clipped_right = right.min(i32::from(canvas.right()));
+            if clipped_top >= clipped_bottom || clipped_left >= clipped_right {
+                return None;
+            }
+            region.area = Rect::new(
+                clipped_left as u16,
+                clipped_top as u16,
+                (clipped_right - clipped_left) as u16,
+                (clipped_bottom - clipped_top) as u16,
+            );
+            Some(region)
+        })
+        .collect();
+    mapped_regions.append(&mut footer_mouse_regions);
+    let mut mouse_regions = mapped_regions;
+
+    if canvas.height > 0 {
+        let view_height = canvas.height.min(content_buffer.area.height);
+        let view_width = canvas.width.min(content_buffer.area.width);
+        for row in 0..view_height {
+            let source_y = scroll.saturating_add(row);
+            if source_y >= content_buffer.area.height {
+                break;
+            }
+            for column in 0..view_width {
+                let cell = content_buffer[(column, source_y)].clone();
+                frame.buffer_mut()[(canvas.x + column, canvas.y + row)] = cell;
+            }
+        }
+    }
+
+    if let Some(anchor) = menu_anchor
+        && let Some(open) = app.menu.clone()
+    {
+        let frame_anchor = if menu_anchor_screen {
+            Some(anchor)
+        } else {
+            let top = i32::from(canvas.y) + i32::from(anchor.y) - i32::from(scroll);
+            let clipped_top = top.max(i32::from(canvas.y));
+            if top < i32::from(canvas.bottom()) {
+                Some(Rect::new(
+                    canvas.x.saturating_add(anchor.x),
+                    clipped_top as u16,
+                    anchor.width.min(canvas.width),
+                    (i32::from(canvas.bottom()) - clipped_top)
+                        .min(i32::from(anchor.height))
+                        .max(1) as u16,
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some(frame_anchor) = frame_anchor {
+            draw_button_menu(
+                frame.buffer_mut(),
+                area,
+                frame_anchor,
+                app,
+                &open,
+                &mut mouse_regions,
+            );
+        }
+    }
+
+    if let Some(error) = &app.validation_error
+        && canvas.height > 0
+    {
+        let row = Rect::new(canvas.x, canvas.bottom().saturating_sub(1), canvas.width, 1);
+        let style = Style::default()
+            .fg(error_color)
+            .add_modifier(Modifier::BOLD);
+        let buffer = frame.buffer_mut();
+        buffer.set_style(row, style);
+        buffer.set_stringn(
+            row.x,
+            row.y,
+            format!("! {error}"),
+            row.width as usize,
+            style,
+        );
+    }
+
+    let footer_buttons =
+        first_inline_button_index(&app.dialog.children).unwrap_or(app.dialog.buttons.len());
+    if footer_buttons > 0 && canvas.height > 0 {
+        let row = Rect::new(canvas.x, canvas.bottom().saturating_sub(1), canvas.width, 1);
+        draw_buttons(
+            frame.buffer_mut(),
+            area,
+            row,
+            app,
+            focused_control.is_none(),
+            &mut mouse_regions,
+        );
+    }
+    draw_dropdown_popup(frame, app, &mut mouse_regions);
+    app.mouse_regions = mouse_regions;
+}
+
 fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec<MouseRegion>) {
     let Some(id) = app.dropdown.clone() else {
         return;
@@ -271,11 +690,10 @@ fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec
         return;
     };
     let Element::Select {
-        label,
+        label: _,
         options,
         search,
         max_items,
-        search_style: _,
         ..
     } = &element
     else {
@@ -297,12 +715,20 @@ fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec
     };
     let limit = select_limit(*max_items).min(kept.len());
     let Element::Select {
-        dropdown, options, ..
+        dropdown,
+        search: popup_search,
+        label: popup_label,
+        options,
+        ..
     } = &mut popup
     else {
         return;
     };
+    // The collapsed field already acts as the search box; the popup only
+    // contains option rows, and never repeats the field's label or search bar.
     *dropdown = false;
+    *popup_search = crate::model::SearchMode::None;
+    *popup_label = None;
     options.truncate(limit);
     kept.truncate(limit);
 
@@ -340,19 +766,11 @@ fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec
     };
     let popup_area = Rect::new(x, y, width, height);
 
-    let mut block = Block::default()
+    let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderStyle::Rounded.as_ratatui())
         .border_style(theme.border())
         .style(theme.base());
-    if let Some(title) = label
-        && !title.is_empty()
-    {
-        block = block.title(Line::from(Span::styled(
-            format!(" {title} "),
-            theme.title(),
-        )));
-    }
     let local_area = Rect::new(0, 0, width, height);
     let inner = block.inner(local_area);
     let mut popup_buffer = Buffer::empty(local_area);
@@ -366,6 +784,8 @@ fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec
         focus_rects: HashMap::new(),
         mouse_regions: Vec::new(),
         visible_options: HashMap::from([(id.clone(), kept)]),
+        menu_anchor: None,
+        menu_anchor_screen: false,
     };
     render_children(
         &mut popup_ctx,
@@ -497,6 +917,34 @@ fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element>
                 {
                     result.push(element.clone());
                 }
+            }
+            Element::Layout { meta, children, .. } => {
+                if meta
+                    .visible_when
+                    .as_deref()
+                    .is_none_or(|condition| app.condition_matches(condition))
+                {
+                    let mut cloned = element.clone();
+                    if let Element::Layout {
+                        children: cloned_children,
+                        ..
+                    } = &mut cloned
+                    {
+                        *cloned_children = visible_elements(children, app, width);
+                    }
+                    result.push(cloned);
+                }
+            }
+            Element::Footer { children, .. } => {
+                let mut cloned = element.clone();
+                if let Element::Footer {
+                    children: cloned_children,
+                    ..
+                } = &mut cloned
+                {
+                    *cloned_children = visible_elements(children, app, width);
+                }
+                result.push(cloned);
             }
             _ => result.push(element.clone()),
         }
@@ -816,6 +1264,18 @@ fn filter_search_element(
                 children: filtered,
             })
         }
+        Element::Layout { .. } | Element::Footer { .. } => {
+            let filtered =
+                filter_search_children(element.children().unwrap_or(&[]), queries, mode, visible);
+            if filtered.is_empty() {
+                return None;
+            }
+            let mut cloned = element.clone();
+            if let Some(children) = cloned.children_mut() {
+                *children = filtered;
+            }
+            Some(cloned)
+        }
         _ => element_matches(element, queries, mode).then(|| element.clone()),
     }
 }
@@ -851,7 +1311,13 @@ fn apply_select_searches(
         .iter()
         .map(|element| {
             let mut cloned = element.clone();
-            if let Element::Select { id, search, .. } = &cloned
+            if let Element::Select {
+                id,
+                search,
+                dropdown,
+                ..
+            } = &cloned
+                && !*dropdown
                 && *search != SearchMode::None
             {
                 let query = match app.state(&format!("__ratl_search_{id}")) {
@@ -913,7 +1379,7 @@ fn apply_one_filter(
         .iter()
         .filter_map(|element| {
             let id = match element {
-                Element::Box { id, .. } => id.clone(),
+                Element::Box { id, .. } | Element::Layout { id, .. } => id.clone(),
                 _ => element.control_id().map(str::to_owned),
             };
             if id.as_deref() == Some(target) {
@@ -934,6 +1400,8 @@ fn apply_one_filter(
 fn empty_filter_shell(element: &Element) -> Element {
     match element {
         Element::Box { .. }
+        | Element::Layout { .. }
+        | Element::Footer { .. }
         | Element::Row { .. }
         | Element::Column { .. }
         | Element::Grid { .. } => {
@@ -1026,7 +1494,13 @@ fn collect_search_text(element: &Element, fields: &mut Vec<String>) {
                 }
             }
         }
-        Element::Box {
+        Element::Layout {
+            id,
+            title,
+            children,
+            ..
+        }
+        | Element::Box {
             id,
             title,
             children,
@@ -1038,6 +1512,11 @@ fn collect_search_text(element: &Element, fields: &mut Vec<String>) {
             if let Some(id) = id {
                 fields.push(id.clone());
             }
+            for child in children {
+                collect_search_text(child, fields);
+            }
+        }
+        Element::Footer { children, .. } => {
             for child in children {
                 collect_search_text(child, fields);
             }
@@ -1166,6 +1645,8 @@ struct RenderContext<'a> {
     focus_rects: HashMap<String, Rect>,
     mouse_regions: Vec<MouseRegion>,
     visible_options: HashMap<String, Vec<usize>>,
+    menu_anchor: Option<Rect>,
+    menu_anchor_screen: bool,
 }
 
 fn render_children(
@@ -1298,6 +1779,301 @@ fn render_scroll_children(
     }
 }
 
+fn layout_natural_height(element: &Element, inner_width: u16) -> u16 {
+    let Element::Layout {
+        direction,
+        border,
+        padding,
+        gap,
+        height,
+        children,
+        button_indices,
+        ..
+    } = element
+    else {
+        return 0;
+    };
+    if let Some(Dimension::Cells(cells)) = height {
+        return *cells;
+    }
+    let border_height = if matches!(border, BorderStyle::None | BorderStyle::Left) {
+        0
+    } else {
+        2
+    };
+    let horizontal = match border {
+        BorderStyle::None => 0,
+        BorderStyle::Left => 1,
+        _ => 2,
+    };
+    let content_width = inner_width
+        .saturating_sub(horizontal)
+        .saturating_sub(padding.saturating_mul(2))
+        .max(1);
+    let content_height = children_height(children, content_width, *direction, *gap);
+    let buttons = if button_indices.is_empty() {
+        0
+    } else if content_height == 0 {
+        1
+    } else {
+        2
+    };
+    content_height
+        .saturating_add(buttons)
+        .saturating_add(border_height)
+        .saturating_add(padding.saturating_mul(2))
+}
+
+fn layout_button_alignment(justify: Justify) -> Align {
+    match justify {
+        Justify::End => Align::Right,
+        Justify::Center => Align::Center,
+        _ => Align::Left,
+    }
+}
+
+fn render_layout(
+    context: &mut RenderContext<'_>,
+    element: &Element,
+    area: Rect,
+    buffer: &mut Buffer,
+) {
+    let Element::Layout {
+        title,
+        direction,
+        border,
+        padding,
+        gap,
+        justify,
+        cross_align,
+        style,
+        button_indices,
+        children,
+        ..
+    } = element
+    else {
+        return;
+    };
+    let base = style.apply(context.app.dialog.theme.base());
+    let sides = match border {
+        BorderStyle::None => Borders::NONE,
+        BorderStyle::Left => Borders::LEFT,
+        _ => Borders::ALL,
+    };
+    let mut block = Block::default()
+        .borders(sides)
+        .border_type(border.as_ratatui())
+        .border_style(style.apply(context.app.dialog.theme.border()))
+        .style(base);
+    if let Some(title) = title
+        && !title.is_empty()
+    {
+        block = block.title(Line::from(Span::styled(
+            format!(" {title} "),
+            style.apply(context.app.dialog.theme.title()),
+        )));
+    }
+    let inner = if *border == BorderStyle::None {
+        buffer.set_style(area, base);
+        area
+    } else {
+        let inner = block.inner(area);
+        block.render(area, buffer);
+        inner
+    };
+    let inner = Rect::new(
+        inner.x.saturating_add(u16::from(*padding)),
+        inner.y.saturating_add(u16::from(*padding)),
+        inner.width.saturating_sub(padding.saturating_mul(2)),
+        inner.height.saturating_sub(padding.saturating_mul(2)),
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let buttons_area = if button_indices.is_empty() {
+        None
+    } else {
+        let row = Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1);
+        Some(row)
+    };
+    let content_height = inner
+        .height
+        .saturating_sub(if buttons_area.is_some() { 2 } else { 0 });
+    let content = Rect::new(inner.x, inner.y, inner.width, content_height);
+    if content.height > 0 {
+        match direction {
+            Direction::Column => render_column(
+                context,
+                children,
+                content,
+                *gap,
+                *justify,
+                *cross_align,
+                buffer,
+            ),
+            Direction::Row => render_row(
+                context,
+                children,
+                content,
+                *gap,
+                *justify,
+                *cross_align,
+                buffer,
+            ),
+        }
+    }
+    if let Some(row) = buttons_area {
+        let buttons: Vec<crate::model::ButtonSpec> = button_indices
+            .iter()
+            .filter_map(|&index| context.app.dialog.buttons.get(index).cloned())
+            .collect();
+        let base_index = button_indices.first().copied().unwrap_or(0);
+        let has_focus = context.focused_control.is_none();
+        draw_buttons_inline(
+            buffer,
+            row,
+            context.app,
+            &buttons,
+            base_index,
+            layout_button_alignment(*justify),
+            has_focus,
+            &mut context.mouse_regions,
+        );
+        if let Some(open) = context.app.menu.as_ref()
+            && open.button >= base_index
+            && open.button < base_index + buttons.len()
+        {
+            context.menu_anchor = Some(row);
+            context.menu_anchor_screen = false;
+        }
+    }
+}
+
+fn footer_children_aligned(children: &[Element], alignment: Align) -> Vec<Element> {
+    children
+        .iter()
+        .map(|child| match child {
+            Element::Label { text, style, .. } => Element::Label {
+                text: text.clone(),
+                style: style.clone(),
+                align: alignment,
+            },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+fn footer_natural_height(element: &Element, width: u16) -> u16 {
+    let Element::Footer {
+        separator,
+        children,
+        button_indices,
+        ..
+    } = element
+    else {
+        return 0;
+    };
+    children_height(children, width, Direction::Column, 0)
+        .saturating_add(u16::from(!button_indices.is_empty()))
+        .saturating_add(u16::from(*separator))
+}
+
+fn render_footer(
+    context: &mut RenderContext<'_>,
+    element: &Element,
+    area: Rect,
+    buffer: &mut Buffer,
+) {
+    let Element::Footer {
+        position,
+        alignment,
+        separator,
+        style,
+        children,
+        button_indices,
+        ..
+    } = element
+    else {
+        return;
+    };
+    let alignment = *alignment;
+    let aligned = footer_children_aligned(children, alignment);
+    let children_height = children_height(&aligned, area.width, Direction::Column, 0);
+    let has_buttons = !button_indices.is_empty();
+    let content_height = children_height.saturating_add(u16::from(has_buttons));
+    let mut content_y = area.y;
+    if *separator {
+        let sep_style = style.apply(context.app.dialog.theme.muted());
+        let sep_y = match position {
+            crate::model::FooterPosition::Top => area.y.saturating_add(content_height),
+            crate::model::FooterPosition::Bottom => {
+                content_y = area.y.saturating_add(1);
+                area.y
+            }
+        };
+        if sep_y < area.bottom() {
+            buffer.set_style(Rect::new(area.x, sep_y, area.width, 1), sep_style);
+            let line = context
+                .app
+                .dialog
+                .symbols
+                .separator
+                .repeat(area.width as usize);
+            buffer.set_stringn(area.x, sep_y, line, area.width as usize, sep_style);
+        }
+    }
+    let available = area.bottom().saturating_sub(content_y);
+    let children_area = Rect::new(
+        area.x,
+        content_y,
+        area.width,
+        children_height.min(available),
+    );
+    if children_area.height > 0 {
+        render_children(
+            context,
+            &aligned,
+            children_area,
+            Direction::Column,
+            0,
+            buffer,
+        );
+    }
+    if has_buttons && available > 0 {
+        let row = Rect::new(
+            area.x,
+            content_y.saturating_add(children_height),
+            area.width,
+            1,
+        );
+        if row.y < area.bottom() {
+            let buttons: Vec<crate::model::ButtonSpec> = button_indices
+                .iter()
+                .filter_map(|&index| context.app.dialog.buttons.get(index).cloned())
+                .collect();
+            let base_index = button_indices.first().copied().unwrap_or(0);
+            let has_focus = context.focused_control.is_none();
+            draw_buttons_inline(
+                buffer,
+                row,
+                context.app,
+                &buttons,
+                base_index,
+                alignment,
+                has_focus,
+                &mut context.mouse_regions,
+            );
+            if let Some(open) = context.app.menu.as_ref()
+                && open.button >= base_index
+                && open.button < base_index + buttons.len()
+            {
+                context.menu_anchor = Some(row);
+                context.menu_anchor_screen = true;
+            }
+        }
+    }
+}
+
 fn render_element(
     context: &mut RenderContext<'_>,
     element: &Element,
@@ -1417,6 +2193,8 @@ fn render_element(
                 buffer,
             );
         }
+        Element::Layout { .. } => render_layout(context, element, area, buffer),
+        Element::Footer { .. } => render_footer(context, element, area, buffer),
         Element::Box {
             id,
             title,
@@ -2162,10 +2940,19 @@ fn render_element(
                         .or_else(|| option_labels.first())
                         .cloned()
                         .unwrap_or_default();
-                    let shown = format!(
-                        " {selected_label} {}",
-                        context.app.dialog.symbols.scroll_down
-                    );
+                    let open = context.app.dropdown.as_deref() == Some(id.as_str());
+                    let shown = if open && *search != crate::model::SearchMode::None {
+                        let query = match context.app.state(&format!("__ratl_search_{id}")) {
+                            Some(ControlState::Text { value, .. }) => value.clone(),
+                            _ => String::new(),
+                        };
+                        format!(" {query}{}", context.app.dialog.symbols.text_cursor)
+                    } else {
+                        format!(
+                            " {selected_label} {}",
+                            context.app.dialog.symbols.scroll_down
+                        )
+                    };
                     buffer.set_style(line_area, line_style);
                     buffer.set_stringn(
                         line_area.x,
@@ -3104,9 +3891,34 @@ fn draw_buttons(
     has_focus: bool,
     mouse_regions: &mut Vec<MouseRegion>,
 ) {
-    let labels: Vec<String> = app
-        .dialog
-        .buttons
+    let count = first_inline_button_index(&app.dialog.children).unwrap_or(app.dialog.buttons.len());
+    let buttons: Vec<crate::model::ButtonSpec> =
+        app.dialog.buttons[..count.min(app.dialog.buttons.len())].to_vec();
+    let align = app.dialog.buttons_align;
+    draw_buttons_with(
+        buffer,
+        frame_area,
+        area,
+        app,
+        &buttons,
+        0,
+        align,
+        has_focus,
+        mouse_regions,
+    );
+}
+
+fn draw_buttons_inline(
+    buffer: &mut Buffer,
+    area: Rect,
+    app: &App,
+    buttons: &[crate::model::ButtonSpec],
+    base: usize,
+    align: Align,
+    has_focus: bool,
+    mouse_regions: &mut Vec<MouseRegion>,
+) {
+    let labels: Vec<String> = buttons
         .iter()
         .map(|button| {
             let suffix = if button.menu.is_empty() { "" } else { "▾" };
@@ -3129,17 +3941,20 @@ fn draw_buttons(
         .copied()
         .sum::<u16>()
         .saturating_add(gap.saturating_mul(widths.len().saturating_sub(1) as u16));
-    let mut x = match app.dialog.buttons_align {
+    let mut x = match align {
         Align::Left => area.x,
         Align::Center => area.x.saturating_add(area.width.saturating_sub(total) / 2),
         Align::Right => area.right().saturating_sub(total).max(area.x),
     };
-    for (index, (label, width)) in labels.into_iter().zip(widths).enumerate() {
+    for (local_index, (label, width)) in labels.into_iter().zip(widths).enumerate() {
+        let index = base + local_index;
         if width == 0 || x >= area.right() {
             break;
         }
         let width = width.min(area.right().saturating_sub(x));
-        let button = &app.dialog.buttons[index];
+        let Some(button) = buttons.get(local_index) else {
+            break;
+        };
         let focused = has_focus && app.focused_button() == Some(index);
         let mut style = match button.kind {
             ButtonKind::Normal => app.dialog.theme.base(),
@@ -3162,8 +3977,34 @@ fn draw_buttons(
         buffer.set_stringn(x, area.y, label, width as usize, style);
         x = x.saturating_add(width).saturating_add(gap);
     }
+}
 
-    if let Some(open) = app.menu.clone() {
+#[allow(clippy::too_many_arguments)]
+fn draw_buttons_with(
+    buffer: &mut Buffer,
+    frame_area: Rect,
+    area: Rect,
+    app: &mut App,
+    buttons: &[crate::model::ButtonSpec],
+    base: usize,
+    align: Align,
+    has_focus: bool,
+    mouse_regions: &mut Vec<MouseRegion>,
+) {
+    draw_buttons_inline(
+        buffer,
+        area,
+        app,
+        buttons,
+        base,
+        align,
+        has_focus,
+        mouse_regions,
+    );
+    if let Some(open) = app.menu.clone()
+        && open.button >= base
+        && open.button < base + buttons.len()
+    {
         draw_button_menu(buffer, frame_area, area, app, &open, mouse_regions);
     }
 }
@@ -3433,6 +4274,8 @@ fn element_height(element: &Element, width: u16) -> u16 {
         Element::LineGraph { height, label, .. } => {
             graphs::line_graph_height(*height, label.as_deref())
         }
+        Element::Layout { .. } => layout_natural_height(element, width),
+        Element::Footer { .. } => footer_natural_height(element, width),
         Element::Box {
             direction,
             border,
@@ -4398,7 +5241,7 @@ mod tests {
     }
 
     #[test]
-    fn dropdown_popup_only_shows_on_focus_and_limits_items() {
+    fn dropdown_popup_toggles_on_click_and_limits_items() {
         let dialog: Dialog = serde_json::from_str(
             r#"{
                 "children": [
@@ -4417,8 +5260,20 @@ mod tests {
         assert!(!collapsed.contains("Europe/London"));
         assert!(!collapsed.contains("America/New_York"));
 
+        use crossterm::event::MouseButton;
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.dropdown, None);
+
+        let field = app
+            .mouse_regions
+            .iter()
+            .find(|region| {
+                matches!(&region.target, MouseTarget::Control(id) if id == "__ratl_search_zone")
+            })
+            .unwrap()
+            .area;
+        app.handle_mouse(field.x, field.y, MouseButton::Left);
         assert_eq!(app.dropdown.as_deref(), Some("zone"));
         let lines = render_lines(&mut app, 60, 16);
         let opened = lines.join("\n");
@@ -4426,7 +5281,8 @@ mod tests {
         assert!(opened.contains("Europe/London"));
         assert!(opened.contains("Europe/Berlin"));
         assert!(!opened.contains("America/New_York"));
-        assert!(opened.contains("search:"));
+        // The collapsed field doubles as the search box; no second search bar.
+        assert!(!opened.contains("search:"));
 
         app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
@@ -4435,9 +5291,25 @@ mod tests {
         let lines = render_lines(&mut app, 60, 16);
         let filtered = lines.join("\n");
         assert!(filtered.contains("Europe/London"));
+        assert!(filtered.contains("lon"));
         assert!(!filtered.contains("UTC"));
         assert!(!filtered.contains("Europe/Berlin"));
         assert_eq!(app.visible_options.get("zone"), Some(&vec![1]));
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.dropdown, None);
+        let field = app
+            .mouse_regions
+            .iter()
+            .find(|region| {
+                matches!(&region.target, MouseTarget::Control(id) if id == "__ratl_search_zone")
+            })
+            .unwrap()
+            .area;
+        app.handle_mouse(field.x, field.y, MouseButton::Left);
+        assert_eq!(app.dropdown.as_deref(), Some("zone"));
+        app.handle_mouse(field.x, field.y, MouseButton::Left);
+        assert_eq!(app.dropdown, None);
     }
 
     #[test]
@@ -4499,5 +5371,97 @@ mod tests {
             app.visible_options
         );
         assert_eq!(app.visible_options.get("pick"), Some(&Vec::new()));
+    }
+
+    #[test]
+    fn boundless_layout_renders_panels_and_footer_without_outer_border() {
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r#"<ratl>
+                <layout id="side" x="0" y="0" width="12" height="100%" border="left">
+                    <label>side</label>
+                </layout>
+                <layout id="main" x="12" y="0" width="28" height="100%" border="none" padding="1">
+                    <label>main</label>
+                    <buttons><button label="Close" action="cancel"/></buttons>
+                </layout>
+                <footer position="bottom" alignment="center" separator="true">
+                    <buttons><button label="Done" action="submit"/></buttons>
+                </footer>
+            </ratl>"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let lines = render_lines(&mut app, 40, 10);
+        let rendered = lines.join("\n");
+        assert!(rendered.contains("side"));
+        assert!(rendered.contains("main"));
+        assert_eq!(rendered.matches("Close").count(), 1);
+        assert_eq!(rendered.matches("Done").count(), 1);
+        assert!(!rendered.contains('╭'));
+        assert_eq!(lines[0].chars().next(), Some('│'));
+        assert!(lines[8].contains('─'));
+        assert!(lines[9].contains("Done"));
+    }
+
+    #[test]
+    fn border_none_draws_an_unframed_card() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "border": "none",
+            "children": [{"type": "label", "text": "unframed"}],
+            "buttons": []
+        }))
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let rendered = render_lines(&mut app, 40, 10).join("\n");
+        assert!(rendered.contains("unframed"));
+        assert!(!rendered.contains('╭'));
+        assert!(!rendered.contains('│'));
+    }
+
+    #[test]
+    fn hotkey_scroll_and_move_update_scroll_and_focus() {
+        let mut dialog = crate::ratml::parse_dialog(
+            r#"<ratl gap="0">
+                <hotkeys>
+                    <hotkey key="f3" action="scroll" id="target"/>
+                    <hotkey key="f4" action="move" id="target"/>
+                </hotkeys>
+                <text id="first" label="first"/>
+                <label>row 1</label><label>row 2</label><label>row 3</label>
+                <label>row 4</label><label>row 5</label><label>row 6</label>
+                <label>row 7</label><label>row 8</label><label>row 9</label>
+                <checkbox id="target" label="target"/>
+            </ratl>"#,
+        )
+        .unwrap();
+        dialog.hoist_layout_buttons();
+        let mut app = App::new(dialog).unwrap();
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let _ = render_lines(&mut app, 50, 9);
+        assert_eq!(app.focused_control(), Some("first"));
+        let initial_scroll = app.scroll;
+        app.handle_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
+        assert!(app.scroll > initial_scroll);
+        assert_eq!(app.focused_control(), Some("first"));
+        app.scroll = 0;
+        app.handle_key(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE));
+        assert!(app.scroll > 0);
+        assert_eq!(app.focused_control(), Some("target"));
+    }
+
+    #[test]
+    fn reference_schema_renders_boundless_and_scrolls() {
+        let dialog: Dialog =
+            crate::ratml::parse_dialog(include_str!("../reference.ratml")).unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let lines = render_lines(&mut app, 100, 30);
+        let rendered = lines.join("\n");
+        assert!(rendered.contains(".ratml api reference"));
+        assert!(rendered.contains("Close"));
+        assert!(lines[0].starts_with('│'));
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        let _ = render_lines(&mut app, 100, 30);
+        assert!(app.scroll > 0);
     }
 }

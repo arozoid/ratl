@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier, Style};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -552,6 +553,15 @@ pub enum Align {
     Right,
 }
 
+/// Edge where a `<footer>` is pinned.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FooterPosition {
+    Top,
+    #[default]
+    Bottom,
+}
+
 impl Align {
     pub fn as_ratatui(self) -> ratatui::layout::Alignment {
         match self {
@@ -694,6 +704,10 @@ pub enum ButtonAction {
     ResetBox(String),
     /// Move keyboard focus to a control (`focus:<id>`).
     Focus(String),
+    /// Scroll the dialog content to bring an element into view (`scroll:<id>`).
+    Scroll(String),
+    /// Move focus to an element and scroll it into view (`move:<id>`).
+    Move(String),
     FocusNext,
     FocusPrevious,
     SubmitSection(String),
@@ -752,49 +766,185 @@ impl<'de> Deserialize<'de> for ButtonAction {
 fn parse_button_action(text: &str) -> Result<ButtonAction, String> {
     let text = text.trim();
     match text {
-        "submit" => Ok(ButtonAction::Submit),
-        "cancel" => Ok(ButtonAction::Cancel),
+        "submit" | "return" | "save" => Ok(ButtonAction::Submit),
+        "cancel" | "quit" | "exit" => Ok(ButtonAction::Cancel),
         "reset" => Ok(ButtonAction::Reset),
         "focus-next" => Ok(ButtonAction::FocusNext),
         "focus-previous" => Ok(ButtonAction::FocusPrevious),
         _ => {
-            if let Some(id) = text.strip_prefix("reset:") {
-                let id = id.trim();
-                if id.is_empty() {
-                    return Err("reset target must not be empty".to_owned());
+            for (prefix, label, build) in [
+                (
+                    "reset:",
+                    "reset",
+                    ButtonAction::ResetControl as fn(String) -> ButtonAction,
+                ),
+                (
+                    "reset_box:",
+                    "reset_box",
+                    ButtonAction::ResetBox as fn(String) -> ButtonAction,
+                ),
+                (
+                    "focus:",
+                    "focus",
+                    ButtonAction::Focus as fn(String) -> ButtonAction,
+                ),
+                (
+                    "scroll:",
+                    "scroll",
+                    ButtonAction::Scroll as fn(String) -> ButtonAction,
+                ),
+                (
+                    "move:",
+                    "move",
+                    ButtonAction::Move as fn(String) -> ButtonAction,
+                ),
+                (
+                    "submit:",
+                    "submit",
+                    ButtonAction::SubmitSection as fn(String) -> ButtonAction,
+                ),
+                (
+                    "toggle:",
+                    "toggle",
+                    ButtonAction::Toggle as fn(String) -> ButtonAction,
+                ),
+            ] {
+                if let Some(id) = text.strip_prefix(prefix) {
+                    let id = id.trim();
+                    if id.is_empty() {
+                        return Err(format!("{label} target must not be empty"));
+                    }
+                    return Ok(build(id.to_owned()));
                 }
-                return Ok(ButtonAction::ResetControl(id.to_owned()));
-            }
-            if let Some(id) = text.strip_prefix("reset_box:") {
-                let id = id.trim();
-                if id.is_empty() {
-                    return Err("reset_box target must not be empty".to_owned());
-                }
-                return Ok(ButtonAction::ResetBox(id.to_owned()));
-            }
-            if let Some(id) = text.strip_prefix("focus:") {
-                let id = id.trim();
-                if id.is_empty() {
-                    return Err("focus target must not be empty".to_owned());
-                }
-                return Ok(ButtonAction::Focus(id.to_owned()));
-            }
-            if let Some(id) = text.strip_prefix("submit:") {
-                let id = id.trim();
-                if id.is_empty() {
-                    return Err("submit target must not be empty".to_owned());
-                }
-                return Ok(ButtonAction::SubmitSection(id.to_owned()));
-            }
-            if let Some(id) = text.strip_prefix("toggle:") {
-                let id = id.trim();
-                if id.is_empty() {
-                    return Err("toggle target must not be empty".to_owned());
-                }
-                return Ok(ButtonAction::Toggle(id.to_owned()));
             }
             Err(format!("unknown button action {text:?}"))
         }
+    }
+}
+
+/// A keyboard combination declared in `<hotkeys>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyCombo {
+    pub code: KeyCode,
+    pub modifiers: KeyModifiers,
+}
+
+impl KeyCombo {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let tokens: Vec<&str> = raw.split('+').map(str::trim).collect();
+        let last = tokens.last().copied().unwrap_or("");
+        if last.is_empty() {
+            return Err("hotkey key must not be empty".to_owned());
+        }
+        let mut modifiers = KeyModifiers::NONE;
+        for token in &tokens[..tokens.len().saturating_sub(1)] {
+            match token.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => modifiers |= KeyModifiers::CONTROL,
+                "alt" => modifiers |= KeyModifiers::ALT,
+                "shift" => modifiers |= KeyModifiers::SHIFT,
+                "super" | "cmd" | "meta" => modifiers |= KeyModifiers::SUPER,
+                other => return Err(format!("unknown hotkey modifier {other:?}")),
+            }
+        }
+        let code = match last.to_ascii_lowercase().as_str() {
+            "esc" | "escape" => KeyCode::Esc,
+            "enter" | "return" => KeyCode::Enter,
+            "tab" if modifiers.contains(KeyModifiers::SHIFT) => {
+                modifiers.remove(KeyModifiers::SHIFT);
+                KeyCode::BackTab
+            }
+            "tab" => KeyCode::Tab,
+            "backtab" => KeyCode::BackTab,
+            "space" | " " => KeyCode::Char(' '),
+            "backspace" => KeyCode::Backspace,
+            "delete" | "del" => KeyCode::Delete,
+            "insert" | "ins" => KeyCode::Insert,
+            "up" => KeyCode::Up,
+            "down" => KeyCode::Down,
+            "left" => KeyCode::Left,
+            "right" => KeyCode::Right,
+            "pageup" | "page-up" | "pgup" => KeyCode::PageUp,
+            "pagedown" | "page-down" | "pgdn" => KeyCode::PageDown,
+            "home" => KeyCode::Home,
+            "end" => KeyCode::End,
+            other if other.starts_with('f') && other.len() <= 3 => {
+                let number = other[1..]
+                    .parse::<u8>()
+                    .map_err(|_| format!("unknown hotkey {raw:?}"))?;
+                if !(1..=12).contains(&number) {
+                    return Err(format!("unknown hotkey {raw:?}"));
+                }
+                KeyCode::F(number)
+            }
+            other => {
+                let mut chars = other.chars();
+                let (Some(character), None) = (chars.next(), chars.next()) else {
+                    return Err(format!("unknown hotkey {raw:?}"));
+                };
+                if character.is_uppercase() {
+                    modifiers |= KeyModifiers::SHIFT;
+                }
+                KeyCode::Char(character)
+            }
+        };
+        Ok(Self { code, modifiers })
+    }
+
+    /// Plain character hotkeys are ignored while the user is typing into a
+    /// text control, so bindings like `q` do not break form entry.
+    pub fn is_plain_char(&self) -> bool {
+        matches!(self.code, KeyCode::Char(_)) && self.modifiers.is_empty()
+    }
+
+    pub fn matches(&self, event: KeyEvent) -> bool {
+        self.code == event.code && self.modifiers == event.modifiers
+    }
+}
+
+/// One global keyboard shortcut declared by the dialog.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotkeySpec {
+    pub key: String,
+    pub action: String,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+impl HotkeySpec {
+    pub fn resolve(&self) -> Result<(KeyCombo, ButtonAction), String> {
+        let combo = KeyCombo::parse(&self.key)?;
+        let action = self.action.trim();
+        let target = self
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let resolved = match action {
+            "quit" | "exit" | "cancel" => ButtonAction::Cancel,
+            "return" | "save" | "submit" => ButtonAction::Submit,
+            "reset" => match target {
+                Some(id) => ButtonAction::ResetControl(id.to_owned()),
+                None => ButtonAction::Reset,
+            },
+            "focus" | "scroll" | "move" => {
+                let id = target
+                    .ok_or_else(|| format!("hotkey action {action:?} requires an id attribute"))?;
+                match action {
+                    "focus" => ButtonAction::Focus(id.to_owned()),
+                    "scroll" => ButtonAction::Scroll(id.to_owned()),
+                    _ => ButtonAction::Move(id.to_owned()),
+                }
+            }
+            _ => parse_button_action(action).map_err(|error| {
+                if target.is_some() {
+                    format!("hotkey action {action:?} does not accept an id")
+                } else {
+                    error
+                }
+            })?,
+        };
+        Ok((combo, resolved))
     }
 }
 
@@ -1145,6 +1295,64 @@ pub enum Element {
         alt: Option<String>,
         #[serde(default)]
         style: StyleSpec,
+    },
+    /// A boundless layout region drawn directly on the terminal canvas.
+    /// Top-level layouts replace the centered dialog card and can be positioned
+    /// independently; inline `<buttons>` are hoisted into `Dialog.buttons`.
+    Layout {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        direction: Direction,
+        #[serde(default)]
+        border: BorderStyle,
+        #[serde(default)]
+        x: Option<Dimension>,
+        #[serde(default)]
+        y: Option<Dimension>,
+        #[serde(default)]
+        width: Option<Dimension>,
+        #[serde(default)]
+        height: Option<Dimension>,
+        #[serde(default)]
+        align: Align,
+        #[serde(default)]
+        justify: Justify,
+        #[serde(default)]
+        cross_align: CrossAlign,
+        #[serde(default)]
+        padding: u16,
+        #[serde(default)]
+        gap: u16,
+        #[serde(default)]
+        style: StyleSpec,
+        #[serde(flatten)]
+        meta: ControlMeta,
+        #[serde(default)]
+        buttons: Vec<ButtonSpec>,
+        #[serde(skip)]
+        button_indices: Vec<usize>,
+        #[serde(default)]
+        children: Vec<Element>,
+    },
+    /// A row or block pinned to the top or bottom edge of the canvas.
+    Footer {
+        #[serde(default)]
+        position: FooterPosition,
+        #[serde(default)]
+        alignment: Align,
+        #[serde(default)]
+        separator: bool,
+        #[serde(default)]
+        style: StyleSpec,
+        #[serde(default)]
+        buttons: Vec<ButtonSpec>,
+        #[serde(skip)]
+        button_indices: Vec<usize>,
+        #[serde(default)]
+        children: Vec<Element>,
     },
     Box {
         #[serde(default)]
@@ -1530,7 +1738,9 @@ fn default_true() -> bool {
 impl Element {
     pub fn children(&self) -> Option<&[Element]> {
         match self {
-            Self::Box { children, .. }
+            Self::Layout { children, .. }
+            | Self::Footer { children, .. }
+            | Self::Box { children, .. }
             | Self::Row { children, .. }
             | Self::Column { children, .. }
             | Self::Grid { children, .. } => Some(children),
@@ -1540,7 +1750,9 @@ impl Element {
 
     pub fn children_mut(&mut self) -> Option<&mut Vec<Element>> {
         match self {
-            Self::Box { children, .. }
+            Self::Layout { children, .. }
+            | Self::Footer { children, .. }
+            | Self::Box { children, .. }
             | Self::Row { children, .. }
             | Self::Column { children, .. }
             | Self::Grid { children, .. } => Some(children),
@@ -1597,6 +1809,11 @@ pub struct Dialog {
     #[serde(default)]
     pub symbols: Symbols,
     #[serde(default)]
+    pub hotkeys: Vec<HotkeySpec>,
+    /// Border of the centered dialog card (`none` removes the bounding box).
+    #[serde(default)]
+    pub border: BorderStyle,
+    #[serde(default)]
     pub initial_focus: Option<String>,
     /// Character shortcut that focuses the active searchable box.
     #[serde(default)]
@@ -1644,6 +1861,65 @@ fn default_buttons_align() -> Align {
 }
 
 impl Dialog {
+    /// Collect `<buttons>` declared inside `<layout>` elements into the single
+    /// dialog button list so focus, keyboard activation, and clicks work the
+    /// same way as footer buttons.
+    pub fn hoist_layout_buttons(&mut self) {
+        fn has_inline_buttons(elements: &[Element]) -> bool {
+            elements.iter().any(|element| match element {
+                Element::Layout { buttons, .. } | Element::Footer { buttons, .. } => {
+                    !buttons.is_empty()
+                }
+                _ => false,
+            })
+        }
+
+        fn walk(elements: &mut [Element], buttons: &mut Vec<ButtonSpec>) {
+            for element in elements {
+                match element {
+                    Element::Layout {
+                        buttons: inline,
+                        button_indices,
+                        ..
+                    }
+                    | Element::Footer {
+                        buttons: inline,
+                        button_indices,
+                        ..
+                    } => {
+                        if !inline.is_empty() {
+                            button_indices.clear();
+                            for button in inline.drain(..) {
+                                button_indices.push(buttons.len());
+                                buttons.push(button);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(children) = element.children_mut() {
+                    walk(children, buttons);
+                }
+            }
+        }
+        if has_inline_buttons(&self.children)
+            && self.buttons.len() == 2
+            && self.buttons[0].id.as_deref() == Some("ok")
+            && self.buttons[0].label == "OK"
+            && matches!(self.buttons[0].action, ButtonAction::Submit)
+            && matches!(self.buttons[0].kind, ButtonKind::Primary)
+            && self.buttons[0].menu.is_empty()
+            && self.buttons[1].id.as_deref() == Some("cancel")
+            && self.buttons[1].label == "Cancel"
+            && matches!(self.buttons[1].action, ButtonAction::Cancel)
+            && matches!(self.buttons[1].kind, ButtonKind::Normal)
+            && self.buttons[1].menu.is_empty()
+        {
+            self.buttons.clear();
+        }
+        walk(&mut self.children, &mut self.buttons);
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.min_width == 0 {
             return Err("min_width must be greater than zero".to_owned());
@@ -1673,11 +1949,13 @@ impl Dialog {
         collect_ids_and_boxes(&self.children, &mut control_ids, &mut box_ids);
         validate_filter_targets(&self.children, &control_ids, &box_ids)?;
 
+        let mut button_ids = HashSet::new();
         let mut button_labels = HashSet::new();
         for button in &self.buttons {
             if button.label.trim().is_empty() {
                 return Err("button labels must not be empty".to_owned());
             }
+            button_ids.insert(button.name().to_owned());
             if let Some(id) = &button.id {
                 if id.trim().is_empty() {
                     return Err("button ids must not be empty".to_owned());
@@ -1691,39 +1969,79 @@ impl Dialog {
                     return Err("dropdown menu item labels must not be empty".to_owned());
                 }
             }
-            match &button.action {
-                ButtonAction::ResetControl(id) => {
-                    if !control_ids.contains(id) {
-                        return Err(format!("button reset target {id:?} does not exist"));
-                    }
-                }
-                ButtonAction::ResetBox(id) => {
-                    if !box_ids.contains(id) {
-                        return Err(format!("button reset_box target {id:?} does not exist"));
-                    }
-                }
-                ButtonAction::Focus(id) => {
-                    if !control_ids.contains(id) {
-                        return Err(format!("button focus target {id:?} does not exist"));
-                    }
-                }
-                ButtonAction::SubmitSection(id) => {
-                    if !box_ids.contains(id) {
-                        return Err(format!("button submit target {id:?} does not exist"));
-                    }
-                }
-                ButtonAction::Toggle(id) => {
-                    if !is_boolean_control(&self.children, id) {
-                        return Err(format!(
-                            "button toggle target {id:?} is not a checkbox or switch"
-                        ));
-                    }
-                }
-                _ => {}
+            validate_action_target(
+                &button.action,
+                "button",
+                &control_ids,
+                &box_ids,
+                &button_ids,
+                &self.children,
+            )?;
+        }
+
+        let mut keys = HashSet::new();
+        for hotkey in &self.hotkeys {
+            let (combo, action) = hotkey.resolve()?;
+            if !keys.insert(combo) {
+                return Err(format!("duplicate hotkey {:?}", hotkey.key));
             }
+            validate_action_target(
+                &action,
+                "hotkey",
+                &control_ids,
+                &box_ids,
+                &button_ids,
+                &self.children,
+            )?;
         }
         Ok(())
     }
+}
+
+fn validate_action_target(
+    action: &ButtonAction,
+    owner: &str,
+    control_ids: &HashSet<String>,
+    box_ids: &HashSet<String>,
+    button_ids: &HashSet<String>,
+    children: &[Element],
+) -> Result<(), String> {
+    match action {
+        ButtonAction::ResetControl(id) => {
+            if !control_ids.contains(id) {
+                return Err(format!("{owner} reset target {id:?} does not exist"));
+            }
+        }
+        ButtonAction::ResetBox(id) => {
+            if !box_ids.contains(id) {
+                return Err(format!("{owner} reset_box target {id:?} does not exist"));
+            }
+        }
+        ButtonAction::Focus(id) | ButtonAction::Move(id) => {
+            if !control_ids.contains(id) && !button_ids.contains(id) {
+                return Err(format!("{owner} focus target {id:?} does not exist"));
+            }
+        }
+        ButtonAction::Scroll(id) => {
+            if !control_ids.contains(id) && !box_ids.contains(id) && !button_ids.contains(id) {
+                return Err(format!("{owner} scroll target {id:?} does not exist"));
+            }
+        }
+        ButtonAction::SubmitSection(id) => {
+            if !box_ids.contains(id) {
+                return Err(format!("{owner} submit target {id:?} does not exist"));
+            }
+        }
+        ButtonAction::Toggle(id) => {
+            if !is_boolean_control(children, id) {
+                return Err(format!(
+                    "{owner} toggle target {id:?} is not a checkbox or switch"
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn validate_filter_targets(
@@ -1779,6 +2097,9 @@ fn collect_ids_and_boxes(
             control_ids.insert(id.to_owned());
         }
         match element {
+            Element::Layout { id: Some(id), .. } => {
+                box_ids.insert(id.clone());
+            }
             Element::Box {
                 id: Some(id),
                 search,
@@ -1828,6 +2149,21 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
         }
 
         match element {
+            Element::Layout {
+                width,
+                height,
+                padding,
+                ..
+            } => {
+                if *padding > 20 {
+                    return Err("layout padding must not be greater than 20".to_owned());
+                }
+                for (name, value) in [("width", width), ("height", height)] {
+                    if matches!(value, Some(Dimension::Cells(0))) {
+                        return Err(format!("layout {name} must be greater than zero"));
+                    }
+                }
+            }
             Element::Box {
                 id,
                 search,
@@ -2450,5 +2786,140 @@ mod tests {
             }))
             .contains("selected index 2")
         );
+    }
+
+    #[test]
+    fn hotkeys_parse_and_validate() {
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r#"<ratl title="hotkeys">
+                <hotkeys>
+                    <hotkey key="q" action="quit"/>
+                    <hotkey key="enter" action="return"/>
+                    <hotkey key="ctrl+s" action="save"/>
+                    <hotkey key="ctrl+r" action="reset"/>
+                    <hotkey key="f2" action="focus" id="name"/>
+                    <hotkey key="f3" action="scroll" id="fields"/>
+                    <hotkey key="f4" action="move" id="volume"/>
+                    <hotkey key="shift+tab" action="focus-previous"/>
+                </hotkeys>
+                <box id="fields">
+                    <text id="name" value="Ada"/>
+                    <slider id="volume" value="50"/>
+                </box>
+            </ratl>"#,
+        )
+        .unwrap();
+        dialog.validate().unwrap();
+        assert_eq!(dialog.hotkeys.len(), 8);
+        assert_eq!(dialog.hotkeys[0].resolve().unwrap().1, ButtonAction::Cancel);
+        assert_eq!(dialog.hotkeys[1].resolve().unwrap().1, ButtonAction::Submit);
+        assert_eq!(
+            dialog.hotkeys[4].resolve().unwrap(),
+            (
+                KeyCombo {
+                    code: KeyCode::F(2),
+                    modifiers: KeyModifiers::NONE
+                },
+                ButtonAction::Focus("name".into())
+            )
+        );
+        assert_eq!(
+            dialog.hotkeys[5].resolve().unwrap().1,
+            ButtonAction::Scroll("fields".into())
+        );
+        assert_eq!(
+            dialog.hotkeys[6].resolve().unwrap().1,
+            ButtonAction::Move("volume".into())
+        );
+        assert_eq!(
+            dialog.hotkeys[7].resolve().unwrap().0.code,
+            KeyCode::BackTab
+        );
+
+        let duplicate = serde_json::json!({
+            "children": [{"type":"label","text":"hi"}],
+            "hotkeys": [
+                {"key":"q","action":"quit"},
+                {"key":"q","action":"return"}
+            ]
+        });
+        let dialog: Dialog = serde_json::from_value(duplicate).unwrap();
+        assert!(dialog.validate().unwrap_err().contains("duplicate hotkey"));
+
+        let missing_target = serde_json::json!({
+            "children": [{"type":"label","text":"hi"}],
+            "hotkeys": [{"key":"f2","action":"focus","id":"nope"}]
+        });
+        let dialog: Dialog = serde_json::from_value(missing_target).unwrap();
+        assert!(dialog.validate().unwrap_err().contains("focus target"));
+    }
+
+    #[test]
+    fn dialog_border_style_parses_and_defaults() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "border": "none",
+            "children": [{"type":"label","text":"hi"}]
+        }))
+        .unwrap();
+        assert_eq!(dialog.border, BorderStyle::None);
+        let default: Dialog = serde_json::from_value(serde_json::json!({
+            "children": [{"type":"label","text":"hi"}]
+        }))
+        .unwrap();
+        assert_eq!(default.border, BorderStyle::Rounded);
+    }
+
+    #[test]
+    fn layout_and_footer_ratml_parse_and_hoist_buttons() {
+        let mut dialog: Dialog = crate::ratml::parse_dialog(
+            r#"<ratl>
+                <layout id="side" x="0" y="0" width="30%" border="left" padding="1">
+                    <label>side</label>
+                    <buttons><button label="Close" action="cancel"/></buttons>
+                </layout>
+                <layout id="main" x="30%" width="70%" border="none">
+                    <label>main</label>
+                </layout>
+                <footer position="bottom" alignment="center" separator="true">
+                    <buttons><button label="Done" action="submit"/></buttons>
+                </footer>
+            </ratl>"#,
+        )
+        .unwrap();
+        assert_eq!(dialog.buttons.len(), 2);
+        assert_eq!(dialog.buttons[0].label, "Close");
+        assert_eq!(dialog.buttons[1].label, "Done");
+        // Hoisting is idempotent; repeated calls keep inline button mappings.
+        dialog.hoist_layout_buttons();
+        assert_eq!(dialog.buttons.len(), 2);
+        match &dialog.children[0] {
+            Element::Layout {
+                button_indices,
+                border,
+                width,
+                ..
+            } => {
+                assert_eq!(button_indices, &vec![0]);
+                assert_eq!(*border, BorderStyle::Left);
+                assert_eq!(*width, Some(Dimension::Percent(30)));
+            }
+            other => panic!("expected layout, got {other:?}"),
+        }
+        match &dialog.children[2] {
+            Element::Footer {
+                position,
+                alignment,
+                separator,
+                button_indices,
+                ..
+            } => {
+                assert_eq!(*position, FooterPosition::Bottom);
+                assert_eq!(*alignment, Align::Center);
+                assert!(*separator);
+                assert_eq!(button_indices, &vec![1]);
+            }
+            other => panic!("expected footer, got {other:?}"),
+        }
+        dialog.validate().unwrap();
     }
 }

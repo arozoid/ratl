@@ -1,70 +1,99 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ratl title=".ratml api reference" width="88%" min-width="62" max-width="112" padding="1" gap="1">
-    <label bold="true">.ratml api reference</label>
-    <label dim="true">element definition → options and values → examples</label>
+<ratl title=".ratml api reference" gap="1">
+    <hotkeys>
+        <hotkey key="q" action="quit"/>
+        <hotkey key="ctrl+r" action="reset"/>
+        <hotkey key="f2" action="focus" id="close"/>
+    </hotkeys>
 
-    <fieldset title="document and layout">
-        <label bold="true">[ &lt;ratl&gt;: dialog document ]</label>
-        <label>Root element for a terminal dialog. Contains theme, symbols, layout, and an optional button footer.</label>
-        <table id="root-options" interactive="false" headers="option|type|description" height="8" border="rounded" borders="horizontal" padding="1">
+    <layout id="nav" x="0" y="0" width="30%" border="left" padding="1" gap="1">
+        <label bold="true">.ratml api reference</label>
+        <label dim="true">element definition → options and values → examples</label>
+        <label bold="true">document</label>
+        <label>&lt;ratl&gt;, &lt;layout&gt;, &lt;footer&gt;, &lt;hotkeys&gt;</label>
+        <label bold="true">display</label>
+        <label>&lt;label&gt;, &lt;separator&gt;, &lt;spacer&gt;, &lt;image&gt;, &lt;progress&gt;</label>
+        <label bold="true">text input</label>
+        <label>&lt;text&gt;, &lt;password&gt;, &lt;textarea&gt;, &lt;file&gt;</label>
+        <label bold="true">choice and numeric</label>
+        <label>&lt;checkbox&gt;, &lt;switch&gt;, &lt;radio&gt;, &lt;select&gt;, &lt;number&gt;, &lt;slider&gt;</label>
+        <label bold="true">formatted input</label>
+        <label>&lt;date&gt;, &lt;time&gt;, &lt;color&gt;</label>
+        <label bold="true">formatted output</label>
+        <label>&lt;table&gt;, &lt;code&gt;, &lt;buttons&gt;, values</label>
+        <spacer height="1"/>
+        <label dim="true">Page Up / Page Down scrolls the reference. q quits, F2 focuses the close button.</label>
+    </layout>
+
+    <layout id="main" x="30%" y="0" width="70%" border="none" padding="1" gap="1">
+        <label bold="true">document and layout</label>
+        <label>[ &lt;ratl&gt;: dialog document ]</label>
+        <label>Root element for a terminal dialog. Contains theme, symbols, hotkeys, layout elements, and buttons.</label>
+        <label>Options: title, width, min-width, max-width, padding, gap, fullscreen, initial-focus, search-shortcut, enter-submits, buttons-align, border.</label>
+        <label>border is rounded (default), plain, double, thick, left, or none. none removes the bounding box and draws an unframed card.</label>
+        <table id="root-options" interactive="false" headers="option|type|description" height="9" border="rounded" borders="horizontal" padding="1">
             <row><cell>title</cell><cell>string</cell><cell>dialog title</cell></row>
             <row><cell>width</cell><cell>dimension</cell><cell>cells or percent</cell></row>
             <row><cell>min-width, max-width</cell><cell>integer</cell><cell>terminal width bounds</cell></row>
             <row><cell>padding, gap</cell><cell>integer</cell><cell>outer padding and element spacing</cell></row>
             <row><cell>fullscreen</cell><cell>boolean</cell><cell>use the terminal canvas</cell></row>
+            <row><cell>border</cell><cell>style</cell><cell>dialog frame or none</cell></row>
             <row><cell>initial-focus</cell><cell>id</cell><cell>initial control or button focus</cell></row>
             <row><cell>buttons-align</cell><cell>left, center, right</cell><cell>footer alignment</cell></row>
             <row><cell>enter-submits</cell><cell>boolean</cell><cell>allow Enter to submit</cell></row>
         </table>
-        <label bold="true">[ &lt;box&gt;, &lt;fieldset&gt;, &lt;row&gt;, &lt;column&gt;, &lt;grid&gt;: layout ]</label>
-        <label>Containers group and arrange elements. Options include id, title, direction, width, height, align, justify, wrap, flex, overflow, visibility, border, padding, gap, search, and search-* styling for searchable search inputs.</label>
-        <label>width and height accept cell dimensions; width also accepts percentages. Padding and margin accept a number or per-side values.</label>
-        <label bold="true">[ example ]</label>
+
+        <label>[ &lt;box&gt;, &lt;fieldset&gt;, &lt;row&gt;, &lt;column&gt;, &lt;grid&gt;: layout ]</label>
+        <label>Containers group and arrange elements. Options include id, title, direction, width, height, align, justify, wrap, flex, overflow, visibility, border, padding, gap, search, and search-* styling for search inputs.</label>
+        <label>width accepts cells or percentages; height accepts cells. Padding and margin accept a number or per-side values.</label>
         <code height="5">&lt;fieldset title="network"&gt;
     &lt;text id="hostname" label="hostname"/&gt;
     &lt;number id="port" label="port" value="22"/&gt;
 &lt;/fieldset&gt;</code>
-    </fieldset>
 
-    <fieldset title="display elements">
-        <label bold="true">[ &lt;label&gt;: static text ]</label>
+        <label>[ &lt;layout&gt;: boundless panel ]</label>
+        <label>A top-level layout replaces the centered dialog card and is positioned directly on the terminal canvas. Multiple layouts can share the canvas without an outer frame.</label>
+        <label>Options: id, title, direction, border, x, y, width, height, align, justify, cross-align, padding, gap, style, visibility. Inline &lt;buttons&gt; are hoisted into dialog focus and actions.</label>
+        <code height="5">&lt;layout id="side" x="0" y="0" width="30%" border="left"&gt;
+    &lt;label&gt;navigation&lt;/label&gt;
+&lt;/layout&gt;</code>
+
+        <label bold="true">display elements</label>
+        <label>[ &lt;label&gt;: static text ]</label>
         <label>Options: text content, align, fg, bg, bold, italic, underlined, dim.</label>
-        <label bold="true">[ &lt;separator&gt; and &lt;spacer&gt;: spacing elements ]</label>
+        <label>[ &lt;separator&gt; and &lt;spacer&gt;: spacing elements ]</label>
         <label>separator options: style. spacer options: height, width, flex.</label>
-        <label bold="true">[ &lt;image&gt;: terminal image ]</label>
+        <label>[ &lt;image&gt;: terminal image ]</label>
         <label>Options: path, width, height, fit, align, valign, alt, fg, bg. Relative paths resolve beside the dialog file.</label>
-        <label bold="true">[ &lt;progress&gt;: progress indicator ]</label>
+        <label>[ &lt;progress&gt;: progress indicator ]</label>
         <label>Options: id, label, value, max, fg, bg. value and max are numbers.</label>
-        <label bold="true">[ examples ]</label>
         <code height="3">&lt;label bold="true"&gt;ready&lt;/label&gt;
 &lt;progress label="copy" value="45" max="100"/&gt;</code>
-    </fieldset>
 
-    <fieldset title="text inputs">
-        <label bold="true">[ &lt;text&gt;: single-line string input ]</label>
+        <label bold="true">text inputs</label>
+        <label>[ &lt;text&gt;: single-line string input ]</label>
         <label>Options: id, label, value, default, placeholder, description, tooltip, help, required, min-length, max-length, pattern, readonly, disabled, visible-when, enabled-when, required-when, filter, filter-mode.</label>
         <label>filter="id" connects this input to a list (radio, checkbox, label, table, container, ...) and filters its items as you type; filter-mode defaults to contains (or fuzzy). Textarea lines act as separate OR terms.</label>
         <label>Returns a JSON string. Missing values use the initial value, then default, then an empty string.</label>
-        <label bold="true">[ &lt;password&gt;: masked string input ]</label>
+        <label>[ &lt;password&gt;: masked string input ]</label>
         <label>Uses text options and masks characters while editing.</label>
-        <label bold="true">[ &lt;textarea&gt;: multiline string input ]</label>
+        <label>[ &lt;textarea&gt;: multiline string input ]</label>
         <label>Uses text options. rows sets the visible height; Enter inserts a newline.</label>
-        <label bold="true">[ &lt;file&gt;: path string input ]</label>
+        <label>[ &lt;file&gt;: path string input ]</label>
         <label>Uses text options. The control edits a path and does not open a file picker.</label>
         <code height="5">&lt;text id="username" label="username"
       required="true" min-length="3" max-length="24"/&gt;
 &lt;password id="token" label="token"/&gt;
 &lt;textarea id="notes" label="notes" rows="4"/&gt;
 &lt;file id="config" label="config path"/&gt;</code>
-    </fieldset>
 
-    <fieldset title="choice and numeric inputs">
-        <label bold="true">[ &lt;checkbox&gt; and &lt;switch&gt;: boolean input ]</label>
+        <label bold="true">choice and numeric inputs</label>
+        <label>[ &lt;checkbox&gt; and &lt;switch&gt;: boolean input ]</label>
         <label>Options: id, label, checked, default, description, disabled, visible-when, enabled-when, required-when. Both return JSON booleans; switch is compact.</label>
-        <label bold="true">[ &lt;radio&gt; and &lt;select&gt;: choice input ]</label>
+        <label>[ &lt;radio&gt; and &lt;select&gt;: choice input ]</label>
         <label>Options: id, label, selected, default, navigation, disabled, search (contains/fuzzy, select), dropdown, max-items, search-style/search-* search input styling, and child option elements. Return the selected option value as a JSON string.</label>
-        <label>dropdown="true" shows a collapsed field until focus, then opens the option list as a modal popup; max-items limits how many option rows are visible.</label>
-        <label bold="true">[ &lt;number&gt; and &lt;slider&gt;: numeric input ]</label>
+        <label>dropdown="true" shows a collapsed field by default. Click the field or start typing to open the option list as a modal popup; click the field again or press Esc to close it. The search input is merged into the collapsed field. max-items limits how many option rows are visible; an empty filter shows all options up to max-items.</label>
+        <label>[ &lt;number&gt; and &lt;slider&gt;: numeric input ]</label>
         <label>Options: id, label, value, default, min, max, step. Both return JSON numbers.</label>
         <code height="6">&lt;checkbox id="notifications" label="notifications"/&gt;
 &lt;select id="theme" label="theme"&gt;
@@ -72,43 +101,47 @@
     &lt;option value="light"&gt;light&lt;/option&gt;
 &lt;/select&gt;
 &lt;number id="port" min="1" max="65535" value="8080"/&gt;</code>
-    </fieldset>
 
-    <fieldset title="formatted inputs">
-        <label bold="true">[ &lt;date&gt;: compact date dropdown ]</label>
+        <label bold="true">formatted inputs</label>
+        <label>[ &lt;date&gt;: compact date dropdown ]</label>
         <label>Options: id, label, value, default, required, description, disabled. Opens a calendar. Returns YYYY-MM-DD as a JSON string.</label>
-        <label bold="true">[ &lt;time&gt;: scrolling time selector ]</label>
+        <label>[ &lt;time&gt;: scrolling time selector ]</label>
         <label>Options: id, label, value, default, required, disabled. Arrow keys adjust time segments. Returns HH:MM or HH:MM:SS as a string.</label>
-        <label bold="true">[ &lt;color&gt;: hexadecimal color input ]</label>
+        <label>[ &lt;color&gt;: hexadecimal color input ]</label>
         <label>Options: id, label, value, default, required, disabled. Returns #RGB or #RRGGBB as a string.</label>
         <code height="3">&lt;date id="date" label="date" value="2026-12-25"/&gt;
 &lt;time id="time" label="time" value="07:30"/&gt;
 &lt;color id="accent" label="accent" value="#89b4fa"/&gt;</code>
-    </fieldset>
 
-    <fieldset title="table element">
-        <label bold="true">[ &lt;table&gt;: aligned rows and columns ]</label>
+        <label bold="true">table element</label>
+        <label>[ &lt;table&gt;: aligned rows and columns ]</label>
         <label>Options: id, label, headers, interactive, selected, default, height, align, navigation, border, borders, padding, margin.</label>
         <label>interactive defaults to true. Selectable tables return the selected row value. interactive="false" makes a static table with no focus, selection marker, or returned control value.</label>
-        <label bold="true">[ example ]</label>
         <code height="4">&lt;table id="items" headers="name|state"&gt;
     &lt;row value="wifi"&gt;&lt;cell&gt;wifi&lt;/cell&gt;&lt;cell&gt;on&lt;/cell&gt;&lt;/row&gt;
 &lt;/table&gt;</code>
-    </fieldset>
 
-    <fieldset title="code element">
-        <label bold="true">[ &lt;code&gt;: wrapped code text ]</label>
+        <label bold="true">code element</label>
+        <label>[ &lt;code&gt;: wrapped code text ]</label>
         <label>Options: id, width, height, copy, fg, bg, bold, italic, underlined, dim. height limits the scrollable viewport. copy adds a clipboard button.</label>
         <label>Punctuation &lt; &gt; : ; quotes, brackets, braces, backslash, pipe, and backtick use the theme muted color. Nested in a button, code text supplies the button label and its style.</label>
         <code height="3">&lt;code id="snippet" width="60" height="4" copy="true"&gt;
     ratl --json settings.json
 &lt;/code&gt;</code>
-    </fieldset>
 
-    <fieldset title="actions, values, and json">
-        <label bold="true">[ &lt;buttons&gt; and &lt;button&gt;: footer actions ]</label>
-        <label>Button options: id, action, kind (normal, primary, danger), dropdown-on, menu items. Actions: submit, cancel, reset, reset:id, reset_box:id, focus:id, focus-next, focus-previous, submit:id, toggle:id.</label>
-        <label bold="true">[ output values ]</label>
+        <label bold="true">actions, values, and json</label>
+        <label>[ &lt;buttons&gt; and &lt;button&gt;: footer actions ]</label>
+        <label>Button options: id, action, kind (normal, primary, danger), dropdown-on, menu items. Actions: submit, cancel, reset, reset:id, reset_box:id, focus:id, scroll:id, move:id, focus-next, focus-previous, submit:id, toggle:id.</label>
+        <label>[ &lt;footer&gt;: pinned edge ]</label>
+        <label>Options: position (top or bottom; default bottom), alignment (left, center, right), separator (boolean), style. Child labels and buttons align on the pinned edge. Inline buttons inside layouts, footers, and &lt;buttons&gt; accept the same actions.</label>
+        <label>[ &lt;hotkeys&gt; and &lt;hotkey&gt;: global keys ]</label>
+        <label>hotkey options: key and action. Actions: quit/exit/cancel, return/save/submit, reset, focus, scroll, move (with id), focus-next, focus-previous. Keys accept combos such as ctrl+s, ctrl+r, esc, enter, f2, and shift+tab. Plain-letter bindings are ignored while typing in a text control.</label>
+        <code height="5">&lt;hotkeys&gt;
+    &lt;hotkey key="ctrl+s" action="return"/&gt;
+    &lt;hotkey key="ctrl+r" action="reset"/&gt;
+    &lt;hotkey key="f2" action="focus" id="name"/&gt;
+&lt;/hotkeys&gt;</code>
+        <label>[ output values ]</label>
         <label>Output is one JSON object containing action, button, and values. Strings stay strings; booleans stay booleans; number and slider values stay numbers; an empty table selection is null.</label>
         <label>Reset restores default when present, otherwise the original initial value. Missing values use the type-specific empty value or first choice.</label>
         <code height="5">{
@@ -118,6 +151,12 @@
   "mode": "normal"
 }</code>
         <label>CLI: ratl dialog.ratml loads .ratml. ratl --json settings.json loads JSON. ratl --schema opens this reference. ratl --validate FILE checks a document.</label>
-    </fieldset>
-    <buttons/>
+    </layout>
+
+    <footer position="bottom" alignment="center" separator="true">
+        <label dim="true">Tab/Shift-Tab moves focus · arrows change choices · Enter submits · Esc cancels</label>
+        <buttons>
+            <button id="close" label="Close" action="cancel"/>
+        </buttons>
+    </footer>
 </ratl>

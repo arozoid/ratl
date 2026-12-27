@@ -199,10 +199,15 @@ pub struct App {
     pub dropdown: Option<String>,
     /// Connected filter inputs: input id -> (target id, mode).
     filter_links: HashMap<String, (String, crate::model::SearchMode)>,
+    /// Rendered content rects by element id, used by scroll hotkeys.
+    pub focus_rects: HashMap<String, Rect>,
+    /// Height of the visible content viewport on the last draw.
+    pub content_height: u16,
 }
 
 impl App {
-    pub fn new(dialog: Dialog) -> Result<Self, String> {
+    pub fn new(mut dialog: Dialog) -> Result<Self, String> {
+        dialog.hoist_layout_buttons();
         dialog.validate()?;
 
         let mut states = HashMap::new();
@@ -244,7 +249,7 @@ impl App {
             .unwrap_or(0);
         let images = load_images(&dialog.children, dialog.base_dir.as_deref());
 
-        let mut app = Self {
+        let app = Self {
             dialog,
             states,
             focusables,
@@ -270,11 +275,9 @@ impl App {
             open_date: None,
             dropdown: None,
             filter_links,
+            focus_rects: HashMap::new(),
+            content_height: 0,
         };
-        let initial_dropdown = app.focused_control().and_then(|id| app.dropdown_owner(id));
-        if let Some(id) = initial_dropdown {
-            app.open_dropdown(&id);
-        }
         Ok(app)
     }
 
@@ -473,6 +476,10 @@ impl App {
             return action;
         }
 
+        if let Some(action) = self.hotkey_action(key) {
+            return self.activate_action(action, None);
+        }
+
         if let KeyCode::Char(character) = key.code
             && !key
                 .modifiers
@@ -606,6 +613,23 @@ impl App {
         KeyAction::Continue
     }
 
+    /// Resolve a configured global hotkey, ignoring plain letter bindings while
+    /// the user is typing into a text control.
+    fn hotkey_action(&self, key: KeyEvent) -> Option<ButtonAction> {
+        let focused_text = self
+            .focused_control()
+            .is_some_and(|id| matches!(self.state(id), Some(ControlState::Text { .. })));
+        for hotkey in &self.dialog.hotkeys {
+            let Ok((combo, action)) = hotkey.resolve() else {
+                continue;
+            };
+            if combo.matches(key) && !(focused_text && combo.is_plain_char()) {
+                return Some(action);
+            }
+        }
+        None
+    }
+
     fn handle_menu_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
         let menu = self.menu.clone()?;
         let count = self.dialog.buttons.get(menu.button)?.menu.len();
@@ -703,6 +727,7 @@ impl App {
             if self.menu.is_some() {
                 self.menu = None;
             }
+            self.close_dropdown();
             return KeyAction::Continue;
         };
 
@@ -833,10 +858,15 @@ impl App {
                 if let Some(position) = self.focus_position(&id) {
                     self.set_focus(position);
                 }
-                if let Some(owner) = self.dropdown_owner(&id)
-                    && self.dropdown.as_deref() != Some(owner.as_str())
-                {
-                    self.open_dropdown(&owner);
+                if let Some(owner) = self.dropdown_owner(&id) {
+                    if self.dropdown.as_deref() == Some(owner.as_str()) {
+                        if let Some(position) = self.focus_position(&id) {
+                            self.set_focus(position);
+                        }
+                        self.close_dropdown();
+                    } else {
+                        self.open_dropdown(&owner);
+                    }
                     return KeyAction::Continue;
                 }
                 if matches!(self.states.get(&id), Some(ControlState::Slider { .. })) {
@@ -1088,11 +1118,17 @@ impl App {
             return KeyAction::Continue;
         };
         let name = button.name().to_owned();
-        match button.action.clone() {
-            ButtonAction::Submit => self.submit(Some(name), None),
-            ButtonAction::Cancel => {
-                KeyAction::Finish(self.finish(OutcomeAction::Cancel, Some(name)))
-            }
+        let action = button.action.clone();
+        if matches!(action, ButtonAction::Cancel) {
+            return KeyAction::Finish(self.finish(OutcomeAction::Cancel, Some(name)));
+        }
+        self.activate_action(action, Some(name))
+    }
+
+    fn activate_action(&mut self, action: ButtonAction, button: Option<String>) -> KeyAction {
+        match action {
+            ButtonAction::Submit => self.submit(button, None),
+            ButtonAction::Cancel => KeyAction::Finish(self.finish(OutcomeAction::Cancel, None)),
             ButtonAction::Reset => {
                 self.reset_all();
                 KeyAction::Continue
@@ -1106,9 +1142,20 @@ impl App {
                 KeyAction::Continue
             }
             ButtonAction::Focus(id) => {
-                if let Some(position) = self.focus_position(&id) {
+                if let Some(position) = self.focus_target_position(&id) {
                     self.set_focus(position);
                 }
+                KeyAction::Continue
+            }
+            ButtonAction::Scroll(id) => {
+                self.scroll_to_target(&id);
+                KeyAction::Continue
+            }
+            ButtonAction::Move(id) => {
+                if let Some(position) = self.focus_target_position(&id) {
+                    self.set_focus(position);
+                }
+                self.scroll_to_target(&id);
                 KeyAction::Continue
             }
             ButtonAction::FocusNext => {
@@ -1137,6 +1184,30 @@ impl App {
                 self.submit(Some(format!("section:{id}")), Some(&children))
             }
         }
+    }
+
+    fn focus_target_position(&self, id: &str) -> Option<usize> {
+        self.focusables.iter().position(|target| match target {
+            FocusTarget::Control(control) => control == id,
+            FocusTarget::Button(index) => self
+                .dialog
+                .buttons
+                .get(*index)
+                .is_some_and(|button| button.name() == id),
+        })
+    }
+
+    fn scroll_to_target(&mut self, id: &str) {
+        let Some(rect) = self.focus_rects.get(id).copied() else {
+            return;
+        };
+        let height = self.content_height.max(1);
+        if rect.y < self.scroll {
+            self.scroll = rect.y;
+        } else if rect.bottom() > self.scroll.saturating_add(height) {
+            self.scroll = rect.bottom().saturating_sub(height);
+        }
+        self.manual_scroll = true;
     }
 
     fn finish(&mut self, action: OutcomeAction, button: Option<String>) -> Outcome {
@@ -1465,19 +1536,31 @@ impl App {
             .position(|target| *target == FocusTarget::Control(id.to_owned()))
     }
 
-    /// Change focus, opening/closing a dropdown popup as appropriate.
+    /// Change focus, dismissing an open dropdown popup when focus leaves it.
+    /// Dropdowns stay collapsed on focus; they are toggled by clicks, typing,
+    /// or the search shortcut.
     fn set_focus(&mut self, position: usize) {
         self.focus = position;
         self.manual_scroll = false;
         let focused = self.focused_control().map(str::to_owned);
         let owner = focused.as_deref().and_then(|id| self.dropdown_owner(id));
         if owner != self.dropdown {
-            if let Some(id) = owner {
-                self.open_dropdown(&id);
-            } else {
-                self.close_dropdown();
-            }
+            self.dismiss_dropdown();
         }
+    }
+
+    /// Clear dropdown state without overriding the new focus position.
+    fn dismiss_dropdown(&mut self) {
+        let Some(id) = self.dropdown.take() else {
+            return;
+        };
+        if let Some(ControlState::Text { value, cursor, .. }) =
+            self.states.get_mut(&format!("__ratl_search_{id}"))
+        {
+            value.clear();
+            *cursor = 0;
+        }
+        self.visible_options.remove(&id);
     }
 
     fn open_dropdown(&mut self, id: &str) {
@@ -1672,6 +1755,9 @@ impl App {
             return false;
         };
         self.set_focus(position);
+        if let Some(owner) = self.dropdown_owner(&id) {
+            self.open_dropdown(&owner);
+        }
         if let Some(ControlState::Text { value, cursor, .. }) = self.states.get_mut(&id) {
             *cursor = value.chars().count();
         }
@@ -2244,6 +2330,12 @@ impl App {
         };
         if !self.control_enabled(&id) {
             return;
+        }
+        // Typing in a collapsed dropdown's combined search field opens its popup.
+        if self.dropdown.is_none()
+            && let Some(owner) = self.dropdown_owner(&id)
+        {
+            self.open_dropdown(&owner);
         }
         let Some(ControlState::Text {
             value,
@@ -3530,7 +3622,7 @@ mod tests {
     }
 
     #[test]
-    fn dropdown_select_opens_on_focus_and_esc_closes_popup() {
+    fn dropdown_select_starts_collapsed_and_esc_closes_popup() {
         let dialog: Dialog = serde_json::from_str(
             r#"{
                 "initial_focus": "zone",
@@ -3542,9 +3634,11 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new(dialog).unwrap();
-        assert_eq!(app.dropdown.as_deref(), Some("zone"));
+        assert_eq!(app.dropdown, None);
         assert_eq!(app.focused_control(), Some("__ratl_search_zone"));
+        // Typing into the combined field opens the popup and filters it.
         app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(app.dropdown.as_deref(), Some("zone"));
         assert_eq!(
             app.state("__ratl_search_zone").map(ControlState::to_json),
             Some(Value::String("e".to_owned()))
@@ -3558,6 +3652,69 @@ mod tests {
         );
         app.handle_key(key(KeyCode::Tab));
         assert_eq!(app.dropdown, None);
+    }
+
+    #[test]
+    fn hotkeys_quit_reset_and_focus() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "hotkeys": [
+                    {"key":"q","action":"quit"},
+                    {"key":"enter","action":"return"},
+                    {"key":"ctrl+r","action":"reset"},
+                    {"key":"f2","action":"focus","id":"second"}
+                ],
+                "children": [
+                    {"type":"text","id":"first","value":"one"},
+                    {"type":"text","id":"second","value":"two"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(
+            app.state("first").map(ControlState::to_json),
+            Some(Value::String("onea".into()))
+        );
+        app.handle_key(key_with(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.state("first").map(ControlState::to_json),
+            Some(Value::String("one".into()))
+        );
+        app.handle_key(key(KeyCode::F(2)));
+        assert_eq!(app.focused_control(), Some("second"));
+        // Plain character hotkeys do not hijack typing in text controls.
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(
+            app.state("second").map(ControlState::to_json),
+            Some(Value::String("twoq".into()))
+        );
+        let KeyAction::Finish(outcome) = app.handle_key(key(KeyCode::Enter)) else {
+            panic!("expected submit");
+        };
+        assert_eq!(outcome.action, OutcomeAction::Submit);
+        // Explicit modifier binding quits the dialog.
+        let mut app = App::new(
+            serde_json::from_str(
+                r#"{
+                "hotkeys": [{"key":"ctrl+q","action":"quit"}],
+                "children": [{"type":"text","id":"first","value":"one"}]
+            }"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let KeyAction::Finish(outcome) =
+            app.handle_key(key_with(KeyCode::Char('q'), KeyModifiers::CONTROL))
+        else {
+            panic!("expected quit");
+        };
+        assert_eq!(outcome.action, OutcomeAction::Cancel);
+    }
+
+    fn key_with(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
     }
 
     #[test]

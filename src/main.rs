@@ -110,6 +110,7 @@ fn load_dialog(cli: &Cli) -> Result<Dialog> {
     if let Some(path) = &cli.json {
         let raw = read_dialog_file(path)?;
         let mut dialog = serde_json::from_str::<Dialog>(&raw).context("invalid JSON dialog")?;
+        dialog.hoist_layout_buttons();
         dialog.base_dir = dialog_base_dir(path);
         return Ok(dialog);
     }
@@ -189,7 +190,9 @@ fn parse_dialog(raw: &str) -> Result<Dialog> {
     if raw.starts_with('<') {
         ratml::parse_dialog(raw)
     } else if raw.starts_with('{') {
-        serde_json::from_str::<Dialog>(raw).context("invalid dialog JSON")
+        let mut dialog: Dialog = serde_json::from_str(raw).context("invalid dialog JSON")?;
+        dialog.hoist_layout_buttons();
+        Ok(dialog)
     } else {
         bail!("expected a .ratml XML document or a JSON dialog object")
     }

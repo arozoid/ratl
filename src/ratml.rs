@@ -41,11 +41,23 @@ pub fn parse_dialog(source: &str) -> Result<Dialog> {
                     .collect::<Result<Vec<_>>>()?;
                 object.insert("buttons".into(), Value::Array(buttons));
             }
+            "hotkeys" => {
+                let hotkeys = child
+                    .children
+                    .iter()
+                    .filter(|node| node.name == "hotkey")
+                    .map(|node| Ok(Value::Object(attrs_to_value(&node.attrs))))
+                    .collect::<Result<Vec<_>>>()?;
+                object.insert("hotkeys".into(), Value::Array(hotkeys));
+            }
             _ => children.push(parse_element(child)?),
         }
     }
     object.insert("children".into(), Value::Array(children));
-    serde_json::from_value(Value::Object(object)).context("invalid .ratml dialog")
+    let mut dialog: Dialog =
+        serde_json::from_value(Value::Object(object)).context("invalid .ratml dialog")?;
+    dialog.hoist_layout_buttons();
+    Ok(dialog)
 }
 
 fn parse_tree(source: &str) -> Result<Node> {
@@ -169,6 +181,7 @@ fn scalar(key: &str, value: &str) -> Value {
         "legend",
         "axes",
         "dropdown",
+        "separator",
     ];
     const INTEGERS: &[&str] = &[
         "min_width",
@@ -332,6 +345,7 @@ fn parse_element(node: &Node) -> Result<Value> {
     if node.name == "fieldset" && !object.contains_key("direction") {
         object.insert("direction".into(), Value::String("column".into()));
     }
+
     if node.name == "number" {
         for key in ["value", "default"] {
             if let Some(Value::String(value)) = object.get(key)
@@ -421,6 +435,50 @@ fn parse_element(node: &Node) -> Result<Value> {
                         .collect::<Result<Vec<_>>>()?,
                 ),
             );
+        }
+        "footer" => {
+            let mut children = Vec::new();
+            let mut buttons = Vec::new();
+            for child in &node.children {
+                if child.name == "buttons" {
+                    buttons.extend(
+                        child
+                            .children
+                            .iter()
+                            .filter(|item| item.name == "button")
+                            .map(parse_button)
+                            .collect::<Result<Vec<_>>>()?,
+                    );
+                } else if child.name == "button" {
+                    buttons.push(parse_button(child)?);
+                } else {
+                    children.push(parse_element(child)?);
+                }
+            }
+            object.insert("children".into(), Value::Array(children));
+            object.insert("buttons".into(), Value::Array(buttons));
+        }
+        "layout" => {
+            let mut children = Vec::new();
+            let mut buttons = Vec::new();
+            for child in &node.children {
+                if child.name == "buttons" {
+                    buttons.extend(
+                        child
+                            .children
+                            .iter()
+                            .filter(|item| item.name == "button")
+                            .map(parse_button)
+                            .collect::<Result<Vec<_>>>()?,
+                    );
+                } else if child.name == "button" {
+                    buttons.push(parse_button(child)?);
+                } else {
+                    children.push(parse_element(child)?);
+                }
+            }
+            object.insert("children".into(), Value::Array(children));
+            object.insert("buttons".into(), Value::Array(buttons));
         }
         "table" => {
             parse_table_children(node, &mut object)?;
