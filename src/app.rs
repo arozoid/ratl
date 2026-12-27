@@ -89,6 +89,8 @@ impl OutcomeAction {
 pub struct Outcome {
     pub action: OutcomeAction,
     pub button: Option<String>,
+    /// Raw hotkey declaration that triggered the outcome, when applicable.
+    pub hotkey: Option<String>,
     pub values: Map<String, Value>,
 }
 
@@ -101,6 +103,9 @@ impl Outcome {
         );
         if let Some(button) = &self.button {
             object.insert("button".to_owned(), Value::String(button.clone()));
+        }
+        if let Some(hotkey) = &self.hotkey {
+            object.insert("hotkey".to_owned(), Value::String(hotkey.clone()));
         }
         object.insert("values".to_owned(), Value::Object(self.values.clone()));
         Value::Object(object)
@@ -279,6 +284,63 @@ impl App {
             content_height: 0,
         };
         Ok(app)
+    }
+
+    /// Whether a text input linked to `choice_id` currently owns focus.
+    pub fn filter_input_focused(&self, choice_id: &str) -> bool {
+        self.focused_control().is_some_and(|input| {
+            self.filter_links
+                .get(input)
+                .is_some_and(|(target, _)| target == choice_id)
+        })
+    }
+
+    /// Keep filtered choice selections pointing at a visible row. When a
+    /// filter narrows or clears a list, selection returns to its first visible
+    /// option, matching how the picker navigates filtered matches.
+    pub fn sync_filtered_selections(&mut self, visible: &HashMap<String, Vec<usize>>) {
+        let mut ids: Vec<String> = self.visible_options.keys().cloned().collect();
+        for id in visible.keys() {
+            if !self.visible_options.contains_key(id) {
+                ids.push(id.clone());
+            }
+        }
+        for id in ids {
+            let old = self.visible_options.get(&id);
+            let new = visible.get(&id);
+            if old.is_none() && new.is_none() {
+                continue;
+            }
+            let order_changed = old != new;
+            let Some(ControlState::Choice { options, selected }) = self.states.get_mut(&id) else {
+                continue;
+            };
+            if options.is_empty() {
+                continue;
+            }
+            let current = *selected;
+            let target = match new {
+                Some(order) if !order.is_empty() => {
+                    if order_changed || !order.contains(&current) {
+                        Some(order[0])
+                    } else {
+                        None
+                    }
+                }
+                Some(_) => None,
+                None if order_changed => Some(0),
+                None => None,
+            };
+            if let Some(target) = target {
+                *selected = target;
+                if let Some(cursor) = self.radio_focus.get_mut(&id) {
+                    *cursor = target;
+                }
+                if self.radio_activation.contains_key(&id) {
+                    self.radio_active.insert(id.clone(), true);
+                }
+            }
+        }
     }
 
     pub fn focused_control(&self) -> Option<&str> {
@@ -476,8 +538,8 @@ impl App {
             return action;
         }
 
-        if let Some(action) = self.hotkey_action(key) {
-            return self.activate_action(action, None);
+        if let Some((hotkey, action)) = self.hotkey_action(key) {
+            return self.activate_action_origin(action, None, Some(hotkey));
         }
 
         if let KeyCode::Char(character) = key.code
@@ -615,7 +677,7 @@ impl App {
 
     /// Resolve a configured global hotkey, ignoring plain letter bindings while
     /// the user is typing into a text control.
-    fn hotkey_action(&self, key: KeyEvent) -> Option<ButtonAction> {
+    fn hotkey_action(&self, key: KeyEvent) -> Option<(String, ButtonAction)> {
         let focused_text = self
             .focused_control()
             .is_some_and(|id| matches!(self.state(id), Some(ControlState::Text { .. })));
@@ -623,8 +685,10 @@ impl App {
             let Ok((combo, action)) = hotkey.resolve() else {
                 continue;
             };
-            if combo.matches(key) && !(focused_text && combo.is_plain_char()) {
-                return Some(action);
+            if combo.matches(key)
+                && (!(focused_text && combo.is_plain_char()) || hotkey.while_typing)
+            {
+                return Some((hotkey.key.clone(), action));
             }
         }
         None
@@ -978,10 +1042,14 @@ impl App {
         });
         if let Some(id) = choice_id {
             if from_pointer {
-                if let Some(position) = self
-                    .focusables
-                    .iter()
-                    .position(|target| *target == FocusTarget::Control(id.clone()))
+                // Wheel scrolling a list linked to a filter input should move
+                // the selection without pulling focus out of that input.
+                let linked_filter = self.filter_links.values().any(|(target, _)| target == &id);
+                if !linked_filter
+                    && let Some(position) = self
+                        .focusables
+                        .iter()
+                        .position(|target| *target == FocusTarget::Control(id.clone()))
                 {
                     self.focus = position;
                 }
@@ -1126,9 +1194,22 @@ impl App {
     }
 
     fn activate_action(&mut self, action: ButtonAction, button: Option<String>) -> KeyAction {
+        self.activate_action_origin(action, button, None)
+    }
+
+    fn activate_action_origin(
+        &mut self,
+        action: ButtonAction,
+        button: Option<String>,
+        hotkey: Option<String>,
+    ) -> KeyAction {
         match action {
-            ButtonAction::Submit => self.submit(button, None),
-            ButtonAction::Cancel => KeyAction::Finish(self.finish(OutcomeAction::Cancel, None)),
+            ButtonAction::Submit => self.submit_with_hotkey(button, None, hotkey),
+            ButtonAction::Cancel => {
+                let mut outcome = self.finish(OutcomeAction::Cancel, None);
+                outcome.hotkey = hotkey;
+                KeyAction::Finish(outcome)
+            }
             ButtonAction::Reset => {
                 self.reset_all();
                 KeyAction::Continue
@@ -1174,6 +1255,14 @@ impl App {
                 }
                 KeyAction::Continue
             }
+            ButtonAction::ChoiceNext(id) => {
+                self.navigate_choice(&id, 1, true);
+                KeyAction::Continue
+            }
+            ButtonAction::ChoicePrevious(id) => {
+                self.navigate_choice(&id, -1, true);
+                KeyAction::Continue
+            }
             ButtonAction::SubmitSection(id) => {
                 let Some(Element::Box { children, .. }) =
                     Self::find_box_element(&self.dialog.children, &id)
@@ -1181,7 +1270,7 @@ impl App {
                     return KeyAction::Continue;
                 };
                 let children = children.clone();
-                self.submit(Some(format!("section:{id}")), Some(&children))
+                self.submit_with_hotkey(Some(format!("section:{id}")), Some(&children), hotkey)
             }
         }
     }
@@ -1236,11 +1325,21 @@ impl App {
         Outcome {
             action,
             button,
+            hotkey: None,
             values,
         }
     }
 
     fn submit(&mut self, button: Option<String>, scope: Option<&[Element]>) -> KeyAction {
+        self.submit_with_hotkey(button, scope, None)
+    }
+
+    fn submit_with_hotkey(
+        &mut self,
+        button: Option<String>,
+        scope: Option<&[Element]>,
+        hotkey: Option<String>,
+    ) -> KeyAction {
         let elements = scope.unwrap_or(&self.dialog.children);
         if let Some((id, message)) = self.validate_elements(elements) {
             self.validation_error = Some(format!("{id}: {message}"));
@@ -1256,6 +1355,7 @@ impl App {
         }
         self.validation_error = None;
         let mut outcome = self.finish(OutcomeAction::Submit, button);
+        outcome.hotkey = hotkey;
         if let Some(scope) = scope {
             let mut ids = Vec::new();
             collect_control_ids(scope, &mut ids);
@@ -3310,6 +3410,35 @@ mod tests {
     }
 
     #[test]
+    fn wheel_scroll_over_filtered_radio_keeps_input_focused() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "children": [
+                    {"type":"text","id":"query","filter":"pick"},
+                    {"type":"radio","id":"pick","options":["one","two","three"],"selected":0,
+                     "activation":"immediate"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        assert_eq!(app.focused_control(), Some("query"));
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 10, 1),
+            target: MouseTarget::ChoiceOption {
+                id: "pick".to_owned(),
+                index: 0,
+            },
+        });
+        app.handle_scroll(1, 0, 1);
+        assert_eq!(app.focused_control(), Some("query"));
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("two".to_owned()))
+        );
+    }
+
+    #[test]
     fn slider_click_fills_bar_up_to_the_clicked_cell() {
         let json = r#"{
             "children": [
@@ -3711,6 +3840,70 @@ mod tests {
             panic!("expected quit");
         };
         assert_eq!(outcome.action, OutcomeAction::Cancel);
+    }
+
+    #[test]
+    fn while_typing_hotkey_submits_and_reports_hotkey() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "hotkeys": [
+                    {"key":"r","action":"return","while_typing":true}
+                ],
+                "children": [
+                    {"type":"text","id":"query","value":""}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let KeyAction::Finish(outcome) = app.handle_key(key(KeyCode::Char('r'))) else {
+            panic!("expected submit");
+        };
+        assert_eq!(outcome.action, OutcomeAction::Submit);
+        assert_eq!(outcome.hotkey.as_deref(), Some("r"));
+        assert_eq!(outcome.to_json()["hotkey"], "r");
+        assert_eq!(
+            app.state("query").map(ControlState::to_json),
+            Some(Value::String(String::new()))
+        );
+    }
+
+    #[test]
+    fn choice_hotkeys_navigate_filtered_radio_without_moving_focus() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "hotkeys": [
+                    {"key":"j","action":"choice-next","id":"pick","while_typing":true},
+                    {"key":"k","action":"choice-previous","id":"pick","while_typing":true},
+                    {"key":"tab","action":"focus","id":"query"}
+                ],
+                "children": [
+                    {"type":"text","id":"query","filter":"pick"},
+                    {"type":"radio","id":"pick","selected":0,"activation":"immediate",
+                     "start_unselected":false,
+                     "options":["one","two","three"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        assert_eq!(app.focused_control(), Some("query"));
+        assert!(app.filter_input_focused("pick"));
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.focused_control(), Some("query"));
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("two".into()))
+        );
+        app.handle_key(key(KeyCode::Char('k')));
+        app.handle_key(key(KeyCode::Char('k')));
+        assert_eq!(app.focused_control(), Some("query"));
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("three".into()))
+        );
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focused_control(), Some("query"));
     }
 
     fn key_with(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {

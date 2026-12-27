@@ -66,9 +66,9 @@ A `<footer>` pins a label or button row to the top or bottom edge. Options are `
 
 ### `<hotkeys>` and `<hotkey>`: global shortcuts
 
-Hotkeys are resolved before control input. Each `<hotkey>` accepts `key`, `action`, and an optional `id` for element-targeted actions. Keys support combos such as `ctrl+s`, `ctrl+r`, `esc`, `enter`, `f2`, and `shift+tab`.
+Hotkeys are resolved before control input. Each `<hotkey>` accepts `key`, `action`, an optional `id` for element-targeted actions, and optional `while-typing` (`"true"` to let a plain-character binding fire while a text control is focused; default ignored while typing). Keys support combos such as `ctrl+s`, `ctrl+r`, `esc`, `enter`, `f2`, and `shift+tab`.
 
-Actions are `quit`/`exit`/`cancel`, `return`/`save`/`submit`, `reset`, `focus` (with `id`), `scroll` (with `id`), `move` (focus and scroll with `id`), `focus-next`, and `focus-previous`. Plain-letter bindings are ignored while typing in a text control.
+Actions are `quit`/`exit`/`cancel`, `return`/`save`/`submit`, `reset`, `focus` (with `id`), `scroll` (with `id`), `move` (focus and scroll with `id`), `focus-next`, `focus-previous`, `choice-next` (with `id`), and `choice-previous` (with `id`). Plain-letter bindings are ignored while typing in a text control unless `while-typing` is enabled.
 
 ```xml
 <hotkeys>
@@ -162,7 +162,7 @@ Options include `id`, `label`, `headers`, `interactive`, `selected`, `default`, 
 
 ### `<buttons>` and `<button>`: actions
 
-Buttons accept `id`, `action`, `kind`, `dropdown-on`, and an optional `<menu>` containing `<item>` elements. Actions are `submit`, `cancel`, `reset`, `reset:id`, `reset_box:id`, `focus:id`, `scroll:id`, `move:id`, `focus-next`, `focus-previous`, `submit:id`, and `toggle:id`. `return`/`save` alias `submit`, and `quit`/`exit` alias `cancel`.
+Buttons accept `id`, `action`, `kind`, `dropdown-on`, and an optional `<menu>` containing `<item>` elements. Actions are `submit`, `cancel`, `reset`, `reset:id`, `reset_box:id`, `focus:id`, `scroll:id`, `move:id`, `focus-next`, `focus-previous`, `submit:id`, `toggle:id`, `choice-next:id`, and `choice-previous:id`. `return`/`save` alias `submit`, and `quit`/`exit` alias `cancel`.
 
 ```xml
 <buttons>
@@ -173,7 +173,9 @@ Buttons accept `id`, `action`, `kind`, `dropdown-on`, and an optional `<menu>` c
 
 ## value contract
 
-Submitted output is a JSON object containing `action`, `button`, and `values`. String controls return strings; checkbox and switch return booleans; number and slider return numbers; radio and select return the selected option value; tables return the selected row value or `null` when no row is selected. Display elements do not appear in `values`.
+Submitted output is a JSON object containing `action`, `button`, `values`, and an optional `hotkey` naming the hotkey declaration that triggered the outcome. String controls return strings; checkbox and switch return booleans; number and slider return numbers; radio and select return the selected option value; tables return the selected row value or `null` when no row is selected. Display elements do not appear in `values`.
+
+Focused text controls styled with explicit `fg`/`bg` colors keep those colors instead of the theme focus highlight. When a filter input is focused, the linked radio's selected row keeps the focus highlight and arrow marker.
 
 Initial values come from `value`/`checked`/`selected`. Reset restores `default` when provided, otherwise the original initial value. When a value is missing, ratl uses the control's initial value, then its default, then a type-specific empty value (`""`, `false`, `0`, or the first available choice).
 

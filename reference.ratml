@@ -131,18 +131,18 @@
 
         <label bold="true">actions, values, and json</label>
         <label>[ &lt;buttons&gt; and &lt;button&gt;: footer actions ]</label>
-        <label>Button options: id, action, kind (normal, primary, danger), dropdown-on, menu items. Actions: submit, cancel, reset, reset:id, reset_box:id, focus:id, scroll:id, move:id, focus-next, focus-previous, submit:id, toggle:id.</label>
+        <label>Button options: id, action, kind (normal, primary, danger), dropdown-on, menu items. Actions: submit, cancel, reset, reset:id, reset_box:id, focus:id, scroll:id, move:id, focus-next, focus-previous, submit:id, toggle:id, choice-next:id, choice-previous:id.</label>
         <label>[ &lt;footer&gt;: pinned edge ]</label>
         <label>Options: position (top or bottom; default bottom), alignment (left, center, right), separator (boolean), style. Child labels and buttons align on the pinned edge. Inline buttons inside layouts, footers, and &lt;buttons&gt; accept the same actions.</label>
         <label>[ &lt;hotkeys&gt; and &lt;hotkey&gt;: global keys ]</label>
-        <label>hotkey options: key and action. Actions: quit/exit/cancel, return/save/submit, reset, focus, scroll, move (with id), focus-next, focus-previous. Keys accept combos such as ctrl+s, ctrl+r, esc, enter, f2, and shift+tab. Plain-letter bindings are ignored while typing in a text control.</label>
+        <label>hotkey options: key, action, optional id, and while-typing. Actions: quit/exit/cancel, return/save/submit, reset, focus, scroll, move, choice-next, choice-previous (with id), focus-next, focus-previous. Keys accept combos such as ctrl+s, ctrl+r, esc, enter, f2, and shift+tab. Plain-letter bindings are ignored while typing in a text control unless while-typing is true.</label>
         <code height="5">&lt;hotkeys&gt;
     &lt;hotkey key="ctrl+s" action="return"/&gt;
     &lt;hotkey key="ctrl+r" action="reset"/&gt;
     &lt;hotkey key="f2" action="focus" id="name"/&gt;
 &lt;/hotkeys&gt;</code>
         <label>[ output values ]</label>
-        <label>Output is one JSON object containing action, button, and values. Strings stay strings; booleans stay booleans; number and slider values stay numbers; an empty table selection is null.</label>
+        <label>Output is one JSON object containing action, button, values, and optional hotkey when a hotkey triggered it. Focused filter inputs keep the linked radio selection highlighted. Strings stay strings; booleans stay booleans; number and slider values stay numbers; an empty table selection is null.</label>
         <label>Reset restores default when present, otherwise the original initial value. Missing values use the type-specific empty value or first choice.</label>
         <code height="5">{
   "name": "Ada Lovelace",

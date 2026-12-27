@@ -182,6 +182,7 @@ fn scalar(key: &str, value: &str) -> Value {
         "axes",
         "dropdown",
         "separator",
+        "while_typing",
     ];
     const INTEGERS: &[&str] = &[
         "min_width",

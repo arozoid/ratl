@@ -32,7 +32,7 @@ const TABLE_VISIBLE_ROWS: usize = 10;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    let theme = &app.dialog.theme;
+    let theme = app.dialog.theme.clone();
     frame.buffer_mut().set_style(area, theme.base());
     if app
         .dialog
@@ -78,6 +78,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app,
         &mut prefiltered_options,
     );
+    app.sync_filtered_selections(&prefiltered_options);
     let natural_height = children_height(
         &visible_children,
         content_width,
@@ -376,6 +377,7 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
         app,
         &mut prefiltered_options,
     );
+    app.sync_filtered_selections(&prefiltered_options);
 
     let mut top_footers = Vec::new();
     let mut bottom_footers = Vec::new();
@@ -2422,6 +2424,7 @@ fn render_element(
                 None => cursor_original,
             };
             let focused = context.focused_control == Some(id.as_str());
+            let filter_focused = context.app.filter_input_focused(id);
             let active = context.app.radio_active.get(id).copied().unwrap_or(true);
             let base = style.apply(context.app.dialog.theme.label());
             let mut y = area.y;
@@ -2454,7 +2457,8 @@ fn render_element(
                 } else {
                     &context.app.dialog.symbols.radio_unselected
                 };
-                let active_focus = active && focused && display == cursor && index == current;
+                let active_focus =
+                    active && (focused || filter_focused) && display == cursor && index == current;
                 let cursor_symbol = if focused && display == cursor && !active_focus {
                     context.app.dialog.symbols.radio_cursor.as_str()
                 } else {
@@ -2528,7 +2532,19 @@ fn render_element(
             if !context.app.control_enabled(id) {
                 input_style = context.app.dialog.theme.muted();
             } else if focused {
-                input_style = context.app.dialog.theme.focus();
+                // Explicit element colors win over the theme focus block, so a
+                // styled input (e.g. a search field) can stay unhighlighted.
+                let focus_style = if style.fg.is_some() || style.bg.is_some() {
+                    context
+                        .app
+                        .dialog
+                        .theme
+                        .focus()
+                        .remove_modifier(Modifier::BOLD)
+                } else {
+                    context.app.dialog.theme.focus()
+                };
+                input_style = style.apply(focus_style);
             }
             buffer.set_style(input_area, input_style);
 
@@ -2860,7 +2876,9 @@ fn render_element(
                 buffer[(column, input_area.y)].set_style(
                     Style::default()
                         .fg(context.app.dialog.theme.accent.0)
-                        .bg(context.app.dialog.theme.focus_background.0)
+                        .bg(input_style
+                            .bg
+                            .unwrap_or(context.app.dialog.theme.focus_background.0))
                         .add_modifier(Modifier::BOLD),
                 );
             }
@@ -4876,6 +4894,93 @@ mod tests {
     }
 
     #[test]
+    fn explicitly_styled_input_keeps_style_when_focused() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "theme": {
+                "focus_background": "#ff0000",
+                "focus_foreground": "#00ff00"
+            },
+            "children": [
+                {
+                    "type": "text",
+                    "id": "query",
+                    "value": "abc",
+                    "style": {"fg": "#d7dfd0", "bg": "#181a16"}
+                }
+            ],
+            "buttons": []
+        }))
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let backend = TestBackend::new(40, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let cell = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "b")
+            .expect("input text is rendered");
+        assert_eq!(cell.fg, Color::Rgb(0xd7, 0xdf, 0xd0));
+        assert_eq!(cell.bg, Color::Rgb(0x18, 0x1a, 0x16));
+        assert!(!cell.modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn focused_filter_highlights_selected_radio_row() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "theme": {
+                "focus_background": "#00ff00",
+                "focus_foreground": "#000000"
+            },
+            "symbols": {
+                "radio_selected": "▶"
+            },
+            "hotkeys": [
+                {"key":"j","action":"choice-next","id":"pick","while_typing":true}
+            ],
+            "children": [
+                {"type":"text","id":"query","filter":"pick","value":""},
+                {"type":"radio","id":"pick","selected":0,"activation":"immediate",
+                 "start_unselected":false,
+                 "options":["network","audio"]}
+            ],
+            "buttons": []
+        }))
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let backend = TestBackend::new(50, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let network = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "w")
+            .expect("network option is rendered");
+        assert_eq!(network.bg, Color::Rgb(0, 255, 0));
+        assert!(buffer.content.iter().any(|cell| cell.symbol() == "▶"));
+
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let network = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "w")
+            .expect("network option is rendered");
+        assert_ne!(network.bg, Color::Rgb(0, 255, 0));
+        let audio = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "u")
+            .expect("audio option is rendered");
+        assert_eq!(audio.bg, Color::Rgb(0, 255, 0));
+        assert_eq!(app.focused_control(), Some("query"));
+    }
+
+    #[test]
     fn tiny_terminal_does_not_panic() {
         let dialog: Dialog = crate::ratml::parse_dialog(include_str!("../ratl.ratml")).unwrap();
         let mut app = App::new(dialog).unwrap();
@@ -5371,6 +5476,40 @@ mod tests {
             app.visible_options
         );
         assert_eq!(app.visible_options.get("pick"), Some(&Vec::new()));
+    }
+
+    #[test]
+    fn filtering_resets_choice_selection_to_first_visible_match() {
+        let dialog: Dialog = serde_json::from_str(
+            r#"{
+                "symbols": {"radio_selected":"▶","radio_unselected":" "},
+                "children": [
+                    {"type":"text","id":"query","filter":"pick"},
+                    {"type":"radio","id":"pick","options":["alpha","beta","gamma"],"selected":0,
+                     "activation":"immediate","start_unselected":false}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use serde_json::Value;
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("beta".into()))
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        let lines = render_lines(&mut app, 60, 16);
+        assert!(lines.join("\n").contains("▶ gamma"));
+        assert_eq!(
+            app.state("pick").map(ControlState::to_json),
+            Some(Value::String("gamma".into()))
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        let lines = render_lines(&mut app, 60, 16);
+        assert!(lines.join("\n").contains("▶ alpha"));
+        assert_eq!(app.focused_control(), Some("query"));
     }
 
     #[test]

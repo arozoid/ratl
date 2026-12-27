@@ -1,5 +1,19 @@
 # Releases
 
+`$ ratl v1.4.0`
+
+this release adds while-typing hotkeys, reports which hotkey triggered an outcome, and keeps explicitly styled inputs unhighlighted when focused.
+
+features:
+- `<hotkey while-typing="true">` (JSON `while_typing`) lets plain-character hotkeys fire while a text control is focused; plain-letter bindings are still ignored while typing by default
+- new `choice-next` and `choice-previous` actions (with an `id`) move a radio or select selection, including via hotkeys while a filter input stays focused
+- submitted JSON includes `hotkey` when a configured hotkey triggered the outcome
+- focused text inputs with explicit `fg`/`bg` styling keep their own colors and weight instead of the theme focus highlight, and the cursor uses the field background
+- a radio linked to a focused filter input keeps the focus highlight and selected marker on its active row while focus stays in the input
+- filtering a choice list resets its selection to the first visible match, and wheel scrolling over a filtered list keeps focus in the input
+
+https://github.com/arozoid/ratl/compare/v1.3.3...v1.4.0
+
 `$ ratl v1.3.3`
 
 this release adds configurable dialog borders and hotkeys, boundless layouts, and refined dropdown selects.

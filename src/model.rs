@@ -712,6 +712,10 @@ pub enum ButtonAction {
     FocusPrevious,
     SubmitSection(String),
     Toggle(String),
+    /// Move a choice control's selection to the next option.
+    ChoiceNext(String),
+    /// Move a choice control's selection to the previous option.
+    ChoicePrevious(String),
 }
 
 impl Default for ButtonAction {
@@ -807,6 +811,16 @@ fn parse_button_action(text: &str) -> Result<ButtonAction, String> {
                     "toggle:",
                     "toggle",
                     ButtonAction::Toggle as fn(String) -> ButtonAction,
+                ),
+                (
+                    "choice-next:",
+                    "choice-next",
+                    ButtonAction::ChoiceNext as fn(String) -> ButtonAction,
+                ),
+                (
+                    "choice-previous:",
+                    "choice-previous",
+                    ButtonAction::ChoicePrevious as fn(String) -> ButtonAction,
                 ),
             ] {
                 if let Some(id) = text.strip_prefix(prefix) {
@@ -909,6 +923,9 @@ pub struct HotkeySpec {
     pub action: String,
     #[serde(default)]
     pub id: Option<String>,
+    /// Allow a plain-character hotkey to fire while a text control is focused.
+    #[serde(default)]
+    pub while_typing: bool,
 }
 
 impl HotkeySpec {
@@ -927,12 +944,14 @@ impl HotkeySpec {
                 Some(id) => ButtonAction::ResetControl(id.to_owned()),
                 None => ButtonAction::Reset,
             },
-            "focus" | "scroll" | "move" => {
+            "focus" | "scroll" | "move" | "choice-next" | "choice-previous" => {
                 let id = target
                     .ok_or_else(|| format!("hotkey action {action:?} requires an id attribute"))?;
                 match action {
                     "focus" => ButtonAction::Focus(id.to_owned()),
                     "scroll" => ButtonAction::Scroll(id.to_owned()),
+                    "choice-next" => ButtonAction::ChoiceNext(id.to_owned()),
+                    "choice-previous" => ButtonAction::ChoicePrevious(id.to_owned()),
                     _ => ButtonAction::Move(id.to_owned()),
                 }
             }
@@ -2039,6 +2058,13 @@ fn validate_action_target(
                 ));
             }
         }
+        ButtonAction::ChoiceNext(id) | ButtonAction::ChoicePrevious(id) => {
+            if !is_choice_control(children, id) {
+                return Err(format!(
+                    "{owner} choice target {id:?} is not a radio or select"
+                ));
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -2084,6 +2110,17 @@ fn is_boolean_control(elements: &[Element], id: &str) -> bool {
         _ => element
             .children()
             .is_some_and(|children| is_boolean_control(children, id)),
+    })
+}
+
+fn is_choice_control(elements: &[Element], id: &str) -> bool {
+    elements.iter().any(|element| match element {
+        Element::Radio { id: control_id, .. } | Element::Select { id: control_id, .. } => {
+            control_id == id
+        }
+        _ => element
+            .children()
+            .is_some_and(|children| is_choice_control(children, id)),
     })
 }
 
@@ -2852,6 +2889,60 @@ mod tests {
         });
         let dialog: Dialog = serde_json::from_value(missing_target).unwrap();
         assert!(dialog.validate().unwrap_err().contains("focus target"));
+    }
+
+    #[test]
+    fn hotkey_while_typing_parses() {
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r#"<ratl>
+                <hotkeys>
+                    <hotkey key="r" action="return" while-typing="true"/>
+                </hotkeys>
+                <text id="query"/>
+            </ratl>"#,
+        )
+        .unwrap();
+        dialog.validate().unwrap();
+        assert!(dialog.hotkeys[0].while_typing);
+        let json: Dialog = serde_json::from_value(serde_json::json!({
+            "hotkeys": [{"key": "r", "action": "return", "while_typing": true}],
+            "children": [{"type": "text", "id": "query"}]
+        }))
+        .unwrap();
+        assert!(json.hotkeys[0].while_typing);
+    }
+
+    #[test]
+    fn hotkey_choice_navigation_requires_choice_target() {
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r#"<ratl>
+                <hotkeys>
+                    <hotkey key="j" action="choice-next" id="pick" while-typing="true"/>
+                    <hotkey key="k" action="choice-previous" id="pick" while-typing="true"/>
+                </hotkeys>
+                <radio id="pick">
+                    <option>one</option>
+                    <option>two</option>
+                </radio>
+            </ratl>"#,
+        )
+        .unwrap();
+        dialog.validate().unwrap();
+        assert_eq!(
+            dialog.hotkeys[0].resolve().unwrap().1,
+            ButtonAction::ChoiceNext("pick".into())
+        );
+        assert_eq!(
+            dialog.hotkeys[1].resolve().unwrap().1,
+            ButtonAction::ChoicePrevious("pick".into())
+        );
+
+        let invalid: Dialog = serde_json::from_value(serde_json::json!({
+            "hotkeys": [{"key":"j","action":"choice-next","id":"query","while_typing":true}],
+            "children": [{"type":"text","id":"query"}]
+        }))
+        .unwrap();
+        assert!(invalid.validate().unwrap_err().contains("radio or select"));
     }
 
     #[test]

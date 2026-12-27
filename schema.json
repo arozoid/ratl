@@ -375,7 +375,7 @@
         "action": {
           "type": "string",
           "default": "submit",
-          "description": "submit/return/save, cancel/quit/exit, reset, reset:id, reset_box:id, focus:id, scroll:id, move:id, focus-next, focus-previous, submit:id, toggle:id"
+          "description": "submit/return/save, cancel/quit/exit, reset, reset:id, reset_box:id, focus:id, scroll:id, move:id, focus-next, focus-previous, submit:id, toggle:id, choice-next:id, choice-previous:id"
         },
         "kind": {
           "type": "string",
@@ -945,11 +945,16 @@
         },
         "action": {
           "type": "string",
-          "description": "quit/exit/cancel, return/save/submit, reset, focus, scroll, move, focus-next, focus-previous."
+          "description": "quit/exit/cancel, return/save/submit, reset, focus, scroll, move, focus-next, focus-previous, choice-next, choice-previous."
         },
         "id": {
           "type": "string",
           "description": "Target element id for focus, scroll, or move actions."
+        },
+        "while_typing": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow a plain-character hotkey to fire while a text control is focused."
         }
       }
     },
