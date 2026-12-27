@@ -978,7 +978,7 @@ impl KeyCombo {
             "pagedown" | "page-down" | "pgdn" => KeyCode::PageDown,
             "home" => KeyCode::Home,
             "end" => KeyCode::End,
-            other if other.starts_with('f') && other.len() <= 3 => {
+            other if other.starts_with('f') && other.len() > 1 && other.len() <= 3 => {
                 let number = other[1..]
                     .parse::<u8>()
                     .map_err(|_| format!("unknown hotkey {raw:?}"))?;
@@ -2986,6 +2986,33 @@ mod tests {
         });
         let dialog: Dialog = serde_json::from_value(missing_target).unwrap();
         assert!(dialog.validate().unwrap_err().contains("focus target"));
+    }
+
+    #[test]
+    fn plain_f_hotkey_parses_as_character_not_function_key() {
+        let dialog: Dialog = serde_json::from_value(serde_json::json!({
+            "hotkeys": [
+                {"key": "f", "action": "return", "while_typing": true},
+                {"key": "f2", "action": "focus", "id": "query"}
+            ],
+            "children": [{"type": "text", "id": "query"}]
+        }))
+        .unwrap();
+        dialog.validate().unwrap();
+        assert_eq!(
+            dialog.hotkeys[0].resolve().unwrap().0,
+            KeyCombo {
+                code: KeyCode::Char('f'),
+                modifiers: KeyModifiers::NONE
+            }
+        );
+        assert_eq!(
+            dialog.hotkeys[1].resolve().unwrap().0,
+            KeyCombo {
+                code: KeyCode::F(2),
+                modifiers: KeyModifiers::NONE
+            }
+        );
     }
 
     #[test]

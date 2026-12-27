@@ -1,5 +1,14 @@
 # Releases
 
+`$ ratl v1.5.1`
+
+this release fixes plain `f` hotkeys.
+
+fixes:
+- single-letter `f` hotkeys parse as the `f` character key instead of a malformed function key, so dialogs can bind `f` alongside `f1`–`f12`
+
+https://github.com/arozoid/ratl/compare/v1.5.0...v1.5.1
+
 `$ ratl v1.5.0`
 
 this release adds dashed and multi-dash border styles, pins top-level footers outside the dialog card, and resets filtered choices on every query edit.
