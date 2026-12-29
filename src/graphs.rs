@@ -20,9 +20,10 @@ pub fn shape_graph_height(height: u16, legend: bool, items: &[ShapeItem]) -> u16
 }
 
 fn legend_rows(count: usize) -> u16 {
-    ((count.max(1) + 1) / 2) as u16
+    count.max(1).div_ceil(2) as u16
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_shape_graph(
     id: Option<&str>,
     height: u16,
@@ -30,6 +31,7 @@ pub fn render_shape_graph(
     legend: bool,
     items: &[ShapeItem],
     theme: &Theme,
+    background: Color,
     area: Rect,
     buffer: &mut Buffer,
     mouse_regions: &mut Vec<MouseRegion>,
@@ -98,7 +100,7 @@ pub fn render_shape_graph(
         }
         let fill = item.color.map_or(theme.accent.0, |color| color.0);
         let text_color = item.text_color.map_or_else(
-            || readable_text(fill, theme.focus_foreground.0, theme.background.0),
+            || readable_text(fill, theme.focus_foreground.0, background),
             |color| color.0,
         );
         buffer.set_style(rect, Style::default().fg(text_color).bg(fill));
@@ -106,7 +108,7 @@ pub fn render_shape_graph(
         // the same colour without consuming an extra row.
         if matches!(layout, ShapeLayout::Flow) && index + 1 < count && rect.width > 1 {
             let divider = Rect::new(rect.right().saturating_sub(1), rect.y, 1, rect.height);
-            buffer.set_style(divider, Style::default().bg(theme.background.0));
+            buffer.set_style(divider, Style::default().bg(background));
         }
         render_shape_label(item, rect, text_color, fill, buffer);
         if let Some(id) = id {
@@ -124,6 +126,7 @@ pub fn render_shape_graph(
         render_shape_legend(
             items,
             theme,
+            background,
             Rect::new(
                 area.x,
                 area.y.saturating_add(diagram_height),
@@ -164,12 +167,18 @@ fn render_shape_label(item: &ShapeItem, rect: Rect, fg: Color, bg: Color, buffer
     }
 }
 
-fn render_shape_legend(items: &[ShapeItem], theme: &Theme, area: Rect, buffer: &mut Buffer) {
+fn render_shape_legend(
+    items: &[ShapeItem],
+    theme: &Theme,
+    background: Color,
+    area: Rect,
+    buffer: &mut Buffer,
+) {
     let col_width = area.width / 2;
     if col_width < 4 {
         return;
     }
-    let style = Style::default().fg(theme.label.0).bg(theme.background.0);
+    let style = Style::default().fg(theme.label.0).bg(background);
     for (index, item) in items.iter().enumerate().take(area.height as usize * 2) {
         let col = index % 2;
         let row = index / 2;
@@ -180,7 +189,7 @@ fn render_shape_legend(items: &[ShapeItem], theme: &Theme, area: Rect, buffer: &
         let y = area.y + row as u16;
         let swatch = Style::default()
             .fg(item.color.map_or(theme.accent.0, |c| c.0))
-            .bg(theme.background.0);
+            .bg(background);
         buffer.set_stringn(x, y, "■", 1, swatch);
         let label = item.label.replace('\n', " ");
         let text = truncate(&label, col_width.saturating_sub(2) as usize);
@@ -201,12 +210,14 @@ pub fn bar_graph_height(direction: GraphDirection, height: u16, bars: &[BarDatum
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_bar_graph(
     direction: GraphDirection,
     height: u16,
     max: Option<f64>,
     bars: &[BarDatum],
     theme: &Theme,
+    background: Color,
     area: Rect,
     buffer: &mut Buffer,
 ) {
@@ -221,9 +232,11 @@ pub fn render_bar_graph(
     });
     match direction {
         GraphDirection::Vertical => {
-            render_vertical_bars(height, ceiling, bars, theme, area, buffer)
+            render_vertical_bars(height, ceiling, bars, theme, background, area, buffer)
         }
-        GraphDirection::Horizontal => render_horizontal_bars(ceiling, bars, theme, area, buffer),
+        GraphDirection::Horizontal => {
+            render_horizontal_bars(ceiling, bars, theme, background, area, buffer)
+        }
     }
 }
 
@@ -232,6 +245,7 @@ fn render_vertical_bars(
     ceiling: f64,
     bars: &[BarDatum],
     theme: &Theme,
+    background: Color,
     area: Rect,
     buffer: &mut Buffer,
 ) {
@@ -243,7 +257,7 @@ fn render_vertical_bars(
     if slot == 0 {
         return;
     }
-    let label_style = Style::default().fg(theme.label.0).bg(theme.background.0);
+    let label_style = Style::default().fg(theme.label.0).bg(background);
     for (index, bar) in bars
         .iter()
         .enumerate()
@@ -255,7 +269,7 @@ fn render_vertical_bars(
         let filled =
             ((bar.value / ceiling).clamp(0.0, 1.0) * f64::from(plot_height)).round() as u16;
         let color = bar.color.map_or(theme.accent.0, |c| c.0);
-        let bar_style = Style::default().fg(color).bg(theme.background.0);
+        let bar_style = Style::default().fg(color).bg(background);
         let top = area.y.saturating_add(plot_height).saturating_sub(filled);
         for dy in 0..filled {
             let y = top.saturating_add(dy);
@@ -286,6 +300,7 @@ fn render_horizontal_bars(
     ceiling: f64,
     bars: &[BarDatum],
     theme: &Theme,
+    background: Color,
     area: Rect,
     buffer: &mut Buffer,
 ) {
@@ -296,20 +311,20 @@ fn render_horizontal_bars(
         .saturating_sub(label_width)
         .saturating_sub(value_width)
         .saturating_sub(2);
-    let style = Style::default().fg(theme.label.0).bg(theme.background.0);
+    let style = Style::default().fg(theme.label.0).bg(background);
     for (index, bar) in bars.iter().enumerate().take(area.height as usize) {
         let y = area.y + index as u16;
         buffer.set_stringn(
             area.x,
             y,
-            &truncate(&bar.label, label_width as usize),
+            truncate(&bar.label, label_width as usize),
             label_width as usize,
             style,
         );
         let color = bar.color.map_or(theme.accent.0, |c| c.0);
         let filled =
             ((bar.value / ceiling).clamp(0.0, 1.0) * f64::from(track_width)).round() as u16;
-        let bar_style = Style::default().fg(color).bg(theme.background.0);
+        let bar_style = Style::default().fg(color).bg(background);
         let bx = area.x.saturating_add(label_width).saturating_add(1);
         if filled > 0 {
             buffer.set_stringn(
@@ -340,6 +355,7 @@ pub fn line_graph_height(height: u16, label: Option<&str>) -> u16 {
         .saturating_add(u16::from(label.is_some_and(|text| !text.is_empty())))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_line_graph(
     label: Option<&str>,
     height: u16,
@@ -348,6 +364,7 @@ pub fn render_line_graph(
     axes: bool,
     series: &[LineSeries],
     theme: &Theme,
+    background: Color,
     area: Rect,
     buffer: &mut Buffer,
 ) {
@@ -356,7 +373,7 @@ pub fn render_line_graph(
     }
     let mut y = area.y;
     if let Some(label) = label.filter(|text| !text.is_empty()) {
-        let style = Style::default().fg(theme.label.0).bg(theme.background.0);
+        let style = Style::default().fg(theme.label.0).bg(background);
         buffer.set_stringn(area.x, y, label, area.width as usize, style);
         y = y.saturating_add(1);
     }
@@ -389,7 +406,7 @@ pub fn render_line_graph(
         high = low + 1.0;
     }
     if axes && gutter > 0 {
-        let style = Style::default().fg(theme.muted.0).bg(theme.background.0);
+        let style = Style::default().fg(theme.muted.0).bg(background);
         let top = format!("{:>width$.0}", high, width = gutter as usize);
         let bottom = format!("{:>width$.0}", low, width = gutter as usize);
         buffer.set_stringn(area.x, y, &top, gutter as usize, style);
@@ -471,7 +488,7 @@ pub fn render_line_graph(
                 let cell_y = plot.y + cy as u16;
                 let cell = &mut buffer[(x, cell_y)];
                 cell.set_symbol(&symbol.to_string());
-                cell.set_style(Style::default().fg(color).bg(theme.background.0));
+                cell.set_style(Style::default().fg(color).bg(background));
             }
         }
     }

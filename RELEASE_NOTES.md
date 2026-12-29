@@ -1,5 +1,26 @@
 # Releases
 
+`$ ratl v1.8.0`
+
+this release adds layout and box styling controls, navigation actions, independent container scrolling, and a full two-pane `--schema` API reference.
+
+features:
+- layouts and boxes accept `borders` (explicit side selection), `border-style` (independent glyph style), `border-color` / JSON alias `border_fg`, and `background` (panel fill inherited by descendants and applied to borders and titles)
+- new `navigate:<id>` button and hotkey action scrolls a control, box, layout, graph, code block, progress element, table, or button into view and focuses it when focusable; JSON accepts `{"navigate": "<id>"}`
+- `overflow="scroll"` on a layout or box with an `id` scrolls that container independently while other layouts and boxes stay fixed; wheel scrolling and Page Up/Page Down respect local scroll containers
+- layouts support `buttons-direction="row"` / `"column"` for arranging inline buttons, and explicit percentage heights resolve against the canvas height remaining after pinned footers
+- `ratl --schema` now opens a comprehensive, source-verified API reference in two independent scroll layouts: a left table of contents with a searchable symbol index and a larger right documentation pane with cross-links, copyable code examples, field tables, and anchors
+
+fixes:
+- searchable boxes show all children when the search query is empty or whitespace-only
+- graph and panel renderers respect configured background colors instead of falling back to the theme background
+
+schema:
+- regenerated `schema.json` with 61 definitions covering new layout/box styling fields, navigation actions, container scrolling, button direction, dimension/spacing constraints, and schema defaults
+- tightened schema validation for non-blank required ids and labels, mutually exclusive `bg`/`background` and `border_color`/`border_fg`, scrollable/searchable id requirements, and runtime-permissive action/option objects
+
+https://github.com/arozoid/ratl/compare/v1.7.0...v1.8.0
+
 `$ ratl v1.7.0`
 
 this release adds explicit button outcome fields and toggles open button dropdowns on repeated clicks.

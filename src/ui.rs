@@ -12,7 +12,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{App, ControlState, LoadedImage, MouseRegion, MouseTarget, OpenMenu};
+use crate::app::{
+    App, ControlState, LoadedImage, MouseRegion, MouseTarget, OpenMenu, ScrollContainerInfo,
+    ScrollTargetInfo,
+};
 use crate::graphs;
 use crate::markup;
 use crate::model::{
@@ -202,6 +205,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         visible_options: prefiltered_options,
         menu_anchor: None,
         menu_anchor_screen: false,
+        scroll_targets: HashMap::new(),
+        scroll_containers: HashMap::new(),
+        current_scroll_parent: None,
+        inherited_base: theme.base(),
     };
     render_children(
         &mut context,
@@ -274,6 +281,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let visible_options = std::mem::take(&mut context.visible_options);
     let mut mouse_regions = std::mem::take(&mut context.mouse_regions);
     let focus_rects = std::mem::take(&mut context.focus_rects);
+    let scroll_targets = std::mem::take(&mut context.scroll_targets);
+    let scroll_containers = std::mem::take(&mut context.scroll_containers);
     let menu_anchor = context.menu_anchor;
     let menu_anchor_screen = context.menu_anchor_screen;
     drop(context);
@@ -282,6 +291,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     app.visible_options = visible_options;
     app.focus_rects = focus_rects;
+    app.scroll_targets = scroll_targets;
+    app.scroll_containers = scroll_containers;
     app.content_height = content_height;
     app.scroll = final_scroll;
     let mapped_footer_regions =
@@ -309,26 +320,26 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     mapped_content_regions.extend(mapped_footer_regions);
     let mut mouse_regions = mapped_content_regions;
 
-    if let Some(error) = &app.validation_error {
-        if content_area.height > 0 {
-            let row = Rect::new(
-                content_area.x,
-                content_area.bottom().saturating_sub(1),
-                content_area.width,
-                1,
-            );
-            let style = Style::default()
-                .fg(theme.error.0)
-                .add_modifier(Modifier::BOLD);
-            frame.buffer_mut().set_style(row, style);
-            frame.buffer_mut().set_stringn(
-                row.x,
-                row.y,
-                format!("! {error}"),
-                row.width as usize,
-                style,
-            );
-        }
+    if let Some(error) = &app.validation_error
+        && content_area.height > 0
+    {
+        let row = Rect::new(
+            content_area.x,
+            content_area.bottom().saturating_sub(1),
+            content_area.width,
+            1,
+        );
+        let style = Style::default()
+            .fg(theme.error.0)
+            .add_modifier(Modifier::BOLD);
+        frame.buffer_mut().set_style(row, style);
+        frame.buffer_mut().set_stringn(
+            row.x,
+            row.y,
+            format!("! {error}"),
+            row.width as usize,
+            style,
+        );
     }
 
     if let Some(anchor) = menu_anchor
@@ -513,6 +524,7 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
             height,
             align,
             justify,
+            overflow,
             ..
         } = layout
         else {
@@ -527,7 +539,14 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
             .clamp(1, canvas.width);
         let resolved_height = match height {
             Some(value) => value.resolve(canvas.height).clamp(1, canvas.height),
-            None => layout_natural_height(layout, resolved_width).max(1),
+            None => {
+                let natural = layout_natural_height(layout, resolved_width).max(1);
+                if *overflow == crate::model::Overflow::Scroll {
+                    natural.min(canvas.height).max(1)
+                } else {
+                    natural
+                }
+            }
         };
         let resolved_x = match x {
             Some(value) => value.resolve(canvas.width),
@@ -578,6 +597,10 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
         visible_options: prefiltered_options,
         menu_anchor: None,
         menu_anchor_screen: false,
+        scroll_targets: HashMap::new(),
+        scroll_containers: HashMap::new(),
+        current_scroll_parent: None,
+        inherited_base: base_style,
     };
     if !flow.is_empty() && canvas.width > 0 && canvas.height > 0 {
         render_children(
@@ -643,6 +666,8 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
     let visible_options = std::mem::take(&mut context.visible_options);
     let mut mouse_regions = std::mem::take(&mut context.mouse_regions);
     let focus_rects = std::mem::take(&mut context.focus_rects);
+    let scroll_targets = std::mem::take(&mut context.scroll_targets);
+    let scroll_containers = std::mem::take(&mut context.scroll_containers);
     let menu_anchor = context.menu_anchor;
     let menu_anchor_screen = context.menu_anchor_screen;
     drop(context);
@@ -651,6 +676,8 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
     }
     app.visible_options = visible_options;
     app.focus_rects = focus_rects;
+    app.scroll_targets = scroll_targets;
+    app.scroll_containers = scroll_containers;
     app.content_height = canvas.height;
     app.scroll = scroll;
 
@@ -869,6 +896,10 @@ fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec
         visible_options: HashMap::from([(id.clone(), kept)]),
         menu_anchor: None,
         menu_anchor_screen: false,
+        scroll_targets: HashMap::new(),
+        scroll_containers: HashMap::new(),
+        current_scroll_parent: None,
+        inherited_base: app.dialog.theme.base(),
     };
     render_children(
         &mut popup_ctx,
@@ -1083,7 +1114,7 @@ fn filter_search_children(
     mode: SearchMode,
     visible: &mut HashMap<String, Vec<usize>>,
 ) -> Vec<Element> {
-    if queries.is_empty() || mode == SearchMode::None {
+    if queries.is_empty() || lower_queries(queries).is_empty() || mode == SearchMode::None {
         return children.to_vec();
     }
     children
@@ -1258,10 +1289,14 @@ fn filter_search_element(
             search_style,
             direction,
             border,
+            borders,
+            border_style,
+            border_color,
             width,
             flex,
             padding,
             gap,
+            background,
             style,
             meta,
             height,
@@ -1280,10 +1315,14 @@ fn filter_search_element(
                 search_style: search_style.clone(),
                 direction: *direction,
                 border: *border,
+                borders: *borders,
+                border_style: *border_style,
+                border_color: *border_color,
                 width: *width,
                 flex: *flex,
                 padding: *padding,
                 gap: *gap,
+                background: *background,
                 style: style.clone(),
                 meta: meta.clone(),
                 height: *height,
@@ -1460,22 +1499,20 @@ fn apply_one_filter(
 ) -> Vec<Element> {
     elements
         .iter()
-        .filter_map(|element| {
+        .map(|element| {
             let id = match element {
                 Element::Box { id, .. } | Element::Layout { id, .. } => id.clone(),
                 _ => element.control_id().map(str::to_owned),
             };
             if id.as_deref() == Some(target) {
-                return Some(
-                    filter_search_element(element, queries, mode, visible)
-                        .unwrap_or_else(|| empty_filter_shell(element)),
-                );
+                return filter_search_element(element, queries, mode, visible)
+                    .unwrap_or_else(|| empty_filter_shell(element));
             }
             let mut cloned = element.clone();
             if let Some(children) = cloned.children_mut() {
                 *children = apply_one_filter(children, target, queries, mode, visible);
             }
-            Some(cloned)
+            cloned
         })
         .collect()
 }
@@ -1734,6 +1771,12 @@ struct RenderContext<'a> {
     visible_options: HashMap<String, Vec<usize>>,
     menu_anchor: Option<Rect>,
     menu_anchor_screen: bool,
+    scroll_targets: HashMap<String, ScrollTargetInfo>,
+    scroll_containers: HashMap<String, ScrollContainerInfo>,
+    current_scroll_parent: Option<String>,
+    /// Base style of the nearest enclosing panel, so nested containers and
+    /// filled elements inherit panel backgrounds unless they override them.
+    inherited_base: Style,
 }
 
 fn render_children(
@@ -1788,6 +1831,7 @@ fn render_children(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_scroll_children(
     context: &mut RenderContext<'_>,
     id: &str,
@@ -1795,6 +1839,7 @@ fn render_scroll_children(
     area: Rect,
     direction: Direction,
     gap: u16,
+    base_style: Style,
     buffer: &mut Buffer,
 ) {
     if area.width == 0 || area.height == 0 {
@@ -1809,12 +1854,23 @@ fn render_scroll_children(
         .copied()
         .unwrap_or(0)
         .min(max_scroll);
+    let parent = context.current_scroll_parent.clone();
+    context.scroll_containers.insert(
+        id.to_owned(),
+        ScrollContainerInfo {
+            parent: parent.clone(),
+            viewport: area,
+            content_height: natural_height,
+        },
+    );
+    context.current_scroll_parent = Some(id.to_owned());
     let mut local = Buffer::empty(Rect::new(0, 0, area.width, natural_height));
-    local.set_style(local.area, context.app.dialog.theme.base());
+    local.set_style(local.area, base_style);
     let region_start = context.mouse_regions.len();
     let focus_before: std::collections::HashSet<String> =
         context.focus_rects.keys().cloned().collect();
     render_children(context, children, local.area, direction, gap, &mut local);
+    context.current_scroll_parent = parent;
     for row in 0..area.height {
         let source_y = row.saturating_add(offset);
         if source_y >= local.area.height {
@@ -1866,15 +1922,35 @@ fn render_scroll_children(
     }
 }
 
+fn layout_border_sides(border: BorderStyle, borders: Option<TableBorders>) -> Borders {
+    match borders {
+        Some(borders) => borders.as_borders(),
+        None => match border {
+            BorderStyle::None => Borders::NONE,
+            BorderStyle::Left => Borders::LEFT,
+            _ => Borders::ALL,
+        },
+    }
+}
+
+fn layout_border_glyph(border: BorderStyle, border_style: Option<BorderStyle>) -> BorderStyle {
+    border_style.unwrap_or(match border {
+        BorderStyle::None | BorderStyle::Left => BorderStyle::Plain,
+        other => other,
+    })
+}
+
 fn layout_natural_height(element: &Element, inner_width: u16) -> u16 {
     let Element::Layout {
         direction,
         border,
+        borders,
         padding,
         gap,
         height,
         children,
         button_indices,
+        buttons_direction,
         ..
     } = element
     else {
@@ -1883,27 +1959,29 @@ fn layout_natural_height(element: &Element, inner_width: u16) -> u16 {
     if let Some(Dimension::Cells(cells)) = height {
         return *cells;
     }
-    let border_height = if matches!(border, BorderStyle::None | BorderStyle::Left) {
-        0
-    } else {
-        2
-    };
-    let horizontal = match border {
-        BorderStyle::None => 0,
-        BorderStyle::Left => 1,
-        _ => 2,
-    };
+    let sides = layout_border_sides(*border, *borders);
+    let border_height = u16::from(sides.contains(Borders::TOP))
+        .saturating_add(u16::from(sides.contains(Borders::BOTTOM)));
+    let horizontal = u16::from(sides.contains(Borders::LEFT))
+        .saturating_add(u16::from(sides.contains(Borders::RIGHT)));
     let content_width = inner_width
         .saturating_sub(horizontal)
         .saturating_sub(padding.saturating_mul(2))
         .max(1);
     let content_height = children_height(children, content_width, *direction, *gap);
-    let buttons = if button_indices.is_empty() {
+    let button_rows = if button_indices.is_empty() {
+        0
+    } else if *buttons_direction == Direction::Column {
+        button_indices.len().min(u16::MAX as usize) as u16
+    } else {
+        1
+    };
+    let buttons = if button_rows == 0 {
         0
     } else if content_height == 0 {
-        1
+        button_rows
     } else {
-        2
+        button_rows.saturating_add(1)
     };
     content_height
         .saturating_add(buttons)
@@ -1926,13 +2004,20 @@ fn render_layout(
     buffer: &mut Buffer,
 ) {
     let Element::Layout {
+        id,
         title,
         direction,
         border,
+        borders,
+        border_style,
+        border_color,
+        background,
         padding,
         gap,
         justify,
         cross_align,
+        overflow,
+        buttons_direction,
         style,
         button_indices,
         children,
@@ -1941,26 +2026,34 @@ fn render_layout(
     else {
         return;
     };
-    let base = style.apply(context.app.dialog.theme.base());
-    let sides = match border {
-        BorderStyle::None => Borders::NONE,
-        BorderStyle::Left => Borders::LEFT,
-        _ => Borders::ALL,
-    };
+    let mut base = style.apply(context.inherited_base);
+    if let Some(color) = background {
+        base = base.bg(color.0);
+    }
+    let sides = layout_border_sides(*border, *borders);
+    let glyph = layout_border_glyph(*border, *border_style);
+    let mut border_style_value = style.apply(context.app.dialog.theme.border());
+    if let Some(color) = background {
+        border_style_value = border_style_value.bg(color.0);
+    }
+    if let Some(color) = border_color {
+        border_style_value = border_style_value.fg(color.0);
+    }
     let mut block = Block::default()
         .borders(sides)
-        .border_set(border.as_border_set())
-        .border_style(style.apply(context.app.dialog.theme.border()))
+        .border_set(glyph.as_border_set())
+        .border_style(border_style_value)
         .style(base);
     if let Some(title) = title
         && !title.is_empty()
     {
-        block = block.title(Line::from(Span::styled(
-            format!(" {title} "),
-            style.apply(context.app.dialog.theme.title()),
-        )));
+        let mut title_style = style.apply(context.app.dialog.theme.title());
+        if let Some(color) = background {
+            title_style = title_style.bg(color.0);
+        }
+        block = block.title(Line::from(Span::styled(format!(" {title} "), title_style)));
     }
-    let inner = if *border == BorderStyle::None {
+    let inner = if sides == Borders::NONE {
         buffer.set_style(area, base);
         area
     } else {
@@ -1969,71 +2062,129 @@ fn render_layout(
         inner
     };
     let inner = Rect::new(
-        inner.x.saturating_add(u16::from(*padding)),
-        inner.y.saturating_add(u16::from(*padding)),
+        inner.x.saturating_add(*padding),
+        inner.y.saturating_add(*padding),
         inner.width.saturating_sub(padding.saturating_mul(2)),
         inner.height.saturating_sub(padding.saturating_mul(2)),
     );
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let buttons_area = if button_indices.is_empty() {
+    let previous_base = context.inherited_base;
+    context.inherited_base = base;
+    let button_rows = if button_indices.is_empty() {
+        0
+    } else if *buttons_direction == Direction::Column {
+        button_indices.len().min(u16::MAX as usize) as u16
+    } else {
+        1
+    };
+    let buttons_area = if button_rows == 0 || inner.height == 0 {
         None
     } else {
-        let row = Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1);
-        Some(row)
+        let visible_rows = button_rows.min(inner.height);
+        let reserve = if inner.height <= button_rows {
+            visible_rows
+        } else {
+            button_rows.saturating_add(1)
+        };
+        let y = inner.bottom().saturating_sub(visible_rows).max(inner.y);
+        Some((
+            Rect::new(inner.x, y, inner.width, visible_rows),
+            inner.height.saturating_sub(reserve),
+        ))
     };
-    let content_height = inner
-        .height
-        .saturating_sub(if buttons_area.is_some() { 2 } else { 0 });
+    let content_height = buttons_area
+        .map(|(_, content_height)| content_height)
+        .unwrap_or(inner.height);
     let content = Rect::new(inner.x, inner.y, inner.width, content_height);
     if content.height > 0 {
-        match direction {
-            Direction::Column => render_column(
-                context,
-                children,
-                content,
-                *gap,
-                *justify,
-                *cross_align,
-                buffer,
-            ),
-            Direction::Row => render_row(
-                context,
-                children,
-                content,
-                *gap,
-                *justify,
-                *cross_align,
-                buffer,
-            ),
+        if *overflow == crate::model::Overflow::Scroll
+            && let Some(id) = id
+        {
+            context.mouse_regions.push(MouseRegion {
+                area: content,
+                target: MouseTarget::ScrollBox(id.clone()),
+            });
+            render_scroll_children(
+                context, id, children, content, *direction, *gap, base, buffer,
+            );
+        } else {
+            match direction {
+                Direction::Column => render_column(
+                    context,
+                    children,
+                    content,
+                    *gap,
+                    *justify,
+                    *cross_align,
+                    buffer,
+                ),
+                Direction::Row => render_row(
+                    context,
+                    children,
+                    content,
+                    *gap,
+                    *justify,
+                    *cross_align,
+                    buffer,
+                ),
+            }
         }
     }
-    if let Some(row) = buttons_area {
+    if let Some((buttons_area, _)) = buttons_area {
         let buttons: Vec<crate::model::ButtonSpec> = button_indices
             .iter()
             .filter_map(|&index| context.app.dialog.buttons.get(index).cloned())
             .collect();
         let base_index = button_indices.first().copied().unwrap_or(0);
         let has_focus = context.focused_control.is_none();
-        draw_buttons_inline(
-            buffer,
-            row,
-            context.app,
-            &buttons,
-            base_index,
-            layout_button_alignment(*justify),
-            has_focus,
-            &mut context.mouse_regions,
-        );
-        if let Some(open) = context.app.menu.as_ref()
-            && open.button >= base_index
-            && open.button < base_index + buttons.len()
-        {
-            context.menu_anchor = Some(row);
-            context.menu_anchor_screen = false;
+        let align = layout_button_alignment(*justify);
+        if *buttons_direction == Direction::Column {
+            for (local_index, button) in buttons.iter().enumerate() {
+                let row_y = buttons_area.y.saturating_add(local_index as u16);
+                if row_y >= buttons_area.bottom() {
+                    break;
+                }
+                let row = Rect::new(buttons_area.x, row_y, buttons_area.width, 1);
+                draw_buttons_inline(
+                    buffer,
+                    row,
+                    context.app,
+                    std::slice::from_ref(button),
+                    base_index + local_index,
+                    align,
+                    has_focus,
+                    &mut context.mouse_regions,
+                );
+                if let Some(open) = context.app.menu.as_ref()
+                    && open.button == base_index + local_index
+                {
+                    context.menu_anchor = Some(row);
+                    context.menu_anchor_screen = false;
+                }
+            }
+        } else {
+            draw_buttons_inline(
+                buffer,
+                buttons_area,
+                context.app,
+                &buttons,
+                base_index,
+                align,
+                has_focus,
+                &mut context.mouse_regions,
+            );
+            if let Some(open) = context.app.menu.as_ref()
+                && open.button >= base_index
+                && open.button < base_index + buttons.len()
+            {
+                context.menu_anchor = Some(buttons_area);
+                context.menu_anchor_screen = false;
+            }
         }
     }
+    context.inherited_base = previous_base;
 }
 
 fn footer_children_aligned(children: &[Element], alignment: Align) -> Vec<Element> {
@@ -2188,6 +2339,15 @@ fn render_element(
     if area.width == 0 || area.height == 0 {
         return;
     }
+    if let Some(id) = element.target_id() {
+        context.scroll_targets.insert(
+            id.to_owned(),
+            ScrollTargetInfo {
+                container: context.current_scroll_parent.clone(),
+                rect: area,
+            },
+        );
+    }
     match element {
         Element::Label { text, style, align } => {
             let style = style.apply(context.app.dialog.theme.label());
@@ -2240,7 +2400,8 @@ fn render_element(
             style,
             items,
         } => {
-            let style = style.apply(context.app.dialog.theme.base());
+            let style = style.apply(context.inherited_base);
+            let background = style.bg.unwrap_or(context.app.dialog.theme.background.0);
             buffer.set_style(area, style);
             graphs::render_shape_graph(
                 id.as_deref(),
@@ -2249,6 +2410,7 @@ fn render_element(
                 *legend,
                 items,
                 &context.app.dialog.theme,
+                background,
                 area,
                 buffer,
                 &mut context.mouse_regions,
@@ -2262,7 +2424,8 @@ fn render_element(
             bars,
             ..
         } => {
-            let style = style.apply(context.app.dialog.theme.base());
+            let style = style.apply(context.inherited_base);
+            let background = style.bg.unwrap_or(context.app.dialog.theme.background.0);
             buffer.set_style(area, style);
             graphs::render_bar_graph(
                 *direction,
@@ -2270,6 +2433,7 @@ fn render_element(
                 *max,
                 bars,
                 &context.app.dialog.theme,
+                background,
                 area,
                 buffer,
             );
@@ -2284,7 +2448,8 @@ fn render_element(
             series,
             ..
         } => {
-            let style = style.apply(context.app.dialog.theme.base());
+            let style = style.apply(context.inherited_base);
+            let background = style.bg.unwrap_or(context.app.dialog.theme.background.0);
             buffer.set_style(area, style);
             graphs::render_line_graph(
                 label.as_deref(),
@@ -2294,6 +2459,7 @@ fn render_element(
                 *axes,
                 series,
                 &context.app.dialog.theme,
+                background,
                 area,
                 buffer,
             );
@@ -2307,6 +2473,10 @@ fn render_element(
             search_style,
             direction,
             border,
+            borders,
+            border_style,
+            border_color,
+            background,
             padding,
             gap,
             overflow,
@@ -2314,36 +2484,47 @@ fn render_element(
             children,
             ..
         } => {
-            let base = style.apply(context.app.dialog.theme.base());
-            let borders = match border {
-                BorderStyle::None => Borders::NONE,
-                BorderStyle::Left => Borders::LEFT,
-                _ => Borders::ALL,
-            };
+            let mut base = style.apply(context.inherited_base);
+            if let Some(color) = background {
+                base = base.bg(color.0);
+            }
+            let sides = layout_border_sides(*border, *borders);
+            let glyph = layout_border_glyph(*border, *border_style);
+            let mut border_style_value = style.apply(context.app.dialog.theme.border());
+            if let Some(color) = background {
+                border_style_value = border_style_value.bg(color.0);
+            }
+            if let Some(color) = border_color {
+                border_style_value = border_style_value.fg(color.0);
+            }
             let mut block = Block::default()
-                .borders(borders)
-                .border_set(border.as_border_set())
-                .border_style(style.apply(context.app.dialog.theme.border()))
+                .borders(sides)
+                .border_set(glyph.as_border_set())
+                .border_style(border_style_value)
                 .style(base);
             if let Some(title) = title
                 && !title.is_empty()
             {
-                block = block.title(Line::from(Span::styled(
-                    format!(" {title} "),
-                    style.apply(context.app.dialog.theme.title()),
-                )));
+                let mut title_style = style.apply(context.app.dialog.theme.title());
+                if let Some(color) = background {
+                    title_style = title_style.bg(color.0);
+                }
+                block = block.title(Line::from(Span::styled(format!(" {title} "), title_style)));
             }
-            let inner = block.inner(area);
-            block.render(area, buffer);
-            let inner = if *border == BorderStyle::None {
+            let inner = if sides == Borders::NONE {
+                buffer.set_style(area, base);
                 area
             } else {
+                let inner = block.inner(area);
+                block.render(area, buffer);
                 inner
             };
             let inner = inner.inner(Margin {
                 horizontal: *padding,
                 vertical: *padding,
             });
+            let previous_base = context.inherited_base;
+            context.inherited_base = base;
             if *search == SearchMode::None {
                 if *overflow == crate::model::Overflow::Scroll
                     && let Some(id) = id
@@ -2352,7 +2533,9 @@ fn render_element(
                         area: inner,
                         target: MouseTarget::ScrollBox(id.clone()),
                     });
-                    render_scroll_children(context, id, children, inner, *direction, *gap, buffer);
+                    render_scroll_children(
+                        context, id, children, inner, *direction, *gap, base, buffer,
+                    );
                 } else {
                     render_children(context, children, inner, *direction, *gap, buffer);
                 }
@@ -2397,12 +2580,13 @@ fn render_element(
                 );
                 let filtered = filter_search_children(
                     children,
-                    &[query.clone()],
+                    std::slice::from_ref(&query),
                     *search,
                     &mut context.visible_options,
                 );
                 render_children(context, &filtered, child_area, *direction, *gap, buffer);
             }
+            context.inherited_base = previous_base;
         }
         Element::Row {
             gap,
@@ -2976,26 +3160,26 @@ fn render_element(
                 input_area.width as usize,
                 input_style,
             );
-            if *kind == TextKind::Color && input_area.width >= 2 {
-                if let Some((red, green, blue)) = parse_hex_rgb(value) {
-                    let swatch =
-                        Rect::new(input_area.right().saturating_sub(2), input_area.y, 2, 1);
-                    buffer.set_style(
-                        swatch,
-                        Style::default()
-                            .fg(Color::Rgb(red, green, blue))
-                            .bg(Color::Rgb(red, green, blue)),
-                    );
-                    buffer.set_stringn(
-                        swatch.x,
-                        swatch.y,
-                        "██",
-                        2,
-                        Style::default()
-                            .fg(Color::Rgb(red, green, blue))
-                            .bg(Color::Rgb(red, green, blue)),
-                    );
-                }
+            if *kind == TextKind::Color
+                && input_area.width >= 2
+                && let Some((red, green, blue)) = parse_hex_rgb(value)
+            {
+                let swatch = Rect::new(input_area.right().saturating_sub(2), input_area.y, 2, 1);
+                buffer.set_style(
+                    swatch,
+                    Style::default()
+                        .fg(Color::Rgb(red, green, blue))
+                        .bg(Color::Rgb(red, green, blue)),
+                );
+                buffer.set_stringn(
+                    swatch.x,
+                    swatch.y,
+                    "██",
+                    2,
+                    Style::default()
+                        .fg(Color::Rgb(red, green, blue))
+                        .bg(Color::Rgb(red, green, blue)),
+                );
             }
 
             if focused && context.app.control_enabled(id) {
@@ -3582,7 +3766,7 @@ fn render_image(
     area: Rect,
     buffer: &mut Buffer,
 ) {
-    let base = style.apply(context.app.dialog.theme.base());
+    let base = style.apply(context.inherited_base);
     buffer.set_style(area, base);
     if area.width == 0 || area.height == 0 {
         return;
@@ -3953,17 +4137,15 @@ fn render_column(
             } => *flex,
             _ => 0,
         };
-        if flex > 0 {
-            if flex_total > 0 {
-                flex_seen = flex_seen.saturating_add(flex);
-                let share = if flex_seen == flex_total {
-                    extra.saturating_sub(flex_used)
-                } else {
-                    ((u32::from(extra) * u32::from(flex)) / u32::from(flex_total)) as u16
-                };
-                flex_used = flex_used.saturating_add(share);
-                height = height.saturating_add(share);
-            }
+        if flex > 0 && flex_total > 0 {
+            flex_seen = flex_seen.saturating_add(flex);
+            let share = if flex_seen == flex_total {
+                extra.saturating_sub(flex_used)
+            } else {
+                ((u32::from(extra) * u32::from(flex)) / u32::from(flex_total)) as u16
+            };
+            flex_used = flex_used.saturating_add(share);
+            height = height.saturating_add(share);
         }
         if height == 0 {
             continue;
@@ -4027,6 +4209,7 @@ fn cross_place_h(origin: u16, available: u16, _child: &Element, align: CrossAlig
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_grid(
     context: &mut RenderContext<'_>,
     children: &[Element],
@@ -4093,6 +4276,7 @@ fn draw_buttons(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_buttons_inline(
     buffer: &mut Buffer,
     area: Rect,
@@ -4142,11 +4326,10 @@ fn draw_buttons_inline(
         };
         let focused = has_focus && app.focused_button() == Some(index);
         let mut style = match button.kind {
-            ButtonKind::Normal => app.dialog.theme.base(),
+            ButtonKind::Normal => Style::default().fg(app.dialog.theme.foreground.0),
             ButtonKind::Primary => app.dialog.theme.accent().add_modifier(Modifier::BOLD),
             ButtonKind::Danger => Style::default()
                 .fg(app.dialog.theme.danger.0)
-                .bg(app.dialog.theme.background.0)
                 .add_modifier(Modifier::BOLD),
         };
         style = button.label_style.apply(style);
@@ -4333,6 +4516,7 @@ fn code_lines(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_code(
     context: &mut RenderContext<'_>,
     id: Option<&str>,
@@ -4378,15 +4562,25 @@ fn render_code(
     let visible = requested_height
         .unwrap_or(content_height)
         .min(content_height);
+    let max_scroll = lines.len().saturating_sub(visible as usize) as u16;
     let offset = id
         .and_then(|id| context.app.container_scroll.get(&format!("__code:{id}")))
         .copied()
-        .unwrap_or(0) as usize;
+        .unwrap_or(0)
+        .min(max_scroll) as usize;
     if let Some(id) = id {
         context.mouse_regions.push(MouseRegion {
             area: Rect::new(x, y, code_width, content_height),
             target: MouseTarget::ScrollBox(format!("__code:{id}")),
         });
+        context.scroll_containers.insert(
+            format!("__code:{id}"),
+            ScrollContainerInfo {
+                parent: context.current_scroll_parent.clone(),
+                viewport: Rect::new(x, y, code_width, visible),
+                content_height: lines.len().min(u16::MAX as usize) as u16,
+            },
+        );
     }
     let base = style.apply(context.app.dialog.theme.input());
     let punctuation = context.app.dialog.theme.muted();
@@ -4472,6 +4666,7 @@ fn element_height(element: &Element, width: u16) -> u16 {
         Element::Box {
             direction,
             border,
+            borders,
             padding,
             gap,
             height: fixed_height,
@@ -4481,16 +4676,11 @@ fn element_height(element: &Element, width: u16) -> u16 {
             if let Some(height) = fixed_height {
                 return *height;
             }
-            let border_height = if matches!(border, BorderStyle::None | BorderStyle::Left) {
-                0
-            } else {
-                2
-            };
-            let horizontal = match border {
-                BorderStyle::None => 0,
-                BorderStyle::Left => 1,
-                _ => 2,
-            };
+            let sides = layout_border_sides(*border, *borders);
+            let border_height = u16::from(sides.contains(Borders::TOP))
+                .saturating_add(u16::from(sides.contains(Borders::BOTTOM)));
+            let horizontal = u16::from(sides.contains(Borders::LEFT))
+                .saturating_add(u16::from(sides.contains(Borders::RIGHT)));
             let inner_width = width
                 .saturating_sub(horizontal)
                 .saturating_sub(padding.saturating_mul(2))
@@ -5337,10 +5527,14 @@ mod tests {
                 search_style: crate::model::StyleSpec::default(),
                 direction: Direction::Column,
                 border: BorderStyle::None,
+                borders: None,
+                border_style: None,
+                border_color: None,
                 width: Some(crate::model::Dimension::Cells(20)),
                 flex: 0,
                 padding: 0,
                 gap: 0,
+                background: None,
                 style: crate::model::StyleSpec::default(),
                 meta: crate::model::ControlMeta::default(),
                 height: None,
@@ -5355,10 +5549,14 @@ mod tests {
                 search_style: crate::model::StyleSpec::default(),
                 direction: Direction::Column,
                 border: BorderStyle::None,
+                borders: None,
+                border_style: None,
+                border_color: None,
                 width: None,
                 flex: 0,
                 padding: 0,
                 gap: 0,
+                background: None,
                 style: crate::model::StyleSpec::default(),
                 meta: crate::model::ControlMeta::default(),
                 height: None,
@@ -5749,6 +5947,38 @@ mod tests {
     }
 
     #[test]
+    fn layout_renders_configured_border_style_color_and_background() {
+        use ratatui::style::Color;
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r##"<ratl>
+                <layout id="panel" x="0" y="0" width="20" height="5"
+                        borders="bottom" border-style="double"
+                        border-color="#ff8800" background="#112233">
+                    <label>hi</label>
+                </layout>
+            </ratl>"##,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let backend = TestBackend::new(20, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..6)
+            .map(|y| (0..20).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect();
+        assert!(rows[0].starts_with("hi"));
+        assert!(!rows[0].contains('│'));
+        assert!(rows[4].chars().all(|ch| ch == '═'), "{rows:?}");
+        let border_cell = &buffer[(0, 4)];
+        assert_eq!(border_cell.fg, Color::Rgb(0xff, 0x88, 0x00));
+        assert_eq!(border_cell.bg, Color::Rgb(0x11, 0x22, 0x33));
+        // The layout background shows through labels and empty panel space.
+        assert_eq!(buffer[(10, 0)].bg, Color::Rgb(0x11, 0x22, 0x33));
+        assert_eq!(buffer[(10, 2)].bg, Color::Rgb(0x11, 0x22, 0x33));
+    }
+
+    #[test]
     fn framed_dialog_pins_top_level_footer_outside_card() {
         let dialog: Dialog = serde_json::from_value(serde_json::json!({
             "border": "square",
@@ -5862,6 +6092,7 @@ mod tests {
 
     #[test]
     fn reference_schema_renders_boundless_and_scrolls() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let dialog: Dialog =
             crate::ratml::parse_dialog(include_str!("../reference.ratml")).unwrap();
         let mut app = App::new(dialog).unwrap();
@@ -5870,10 +6101,180 @@ mod tests {
         assert!(rendered.contains(".ratml api reference"));
         assert!(rendered.contains("Close"));
         assert!(lines[0].starts_with('│'));
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        assert!(rendered.contains("Reference / Overview"));
+        assert_eq!(app.scroll, 0);
+
+        // Down moves from Overview to CLI in the TOC; Enter navigates the
+        // right-hand main layout to the CLI section without moving the nav.
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let lines = render_lines(&mut app, 100, 30);
+        let rendered = lines.join("\n");
+        assert!(rendered.contains("Reference / Command line"), "{rendered}");
+        let main_offset = app.container_scroll.get("main").copied().unwrap_or(0);
+        assert!(main_offset > 0, "{:?}", app.container_scroll);
+        assert_eq!(app.container_scroll.get("nav").copied().unwrap_or(0), 0);
+        assert_eq!(app.scroll, 0);
+
+        // PageDown while the inline nav button is focused scrolls the left
+        // layout locally and leaves the main layout and global canvas alone.
         app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
         let _ = render_lines(&mut app, 100, 30);
-        assert!(app.scroll > 0);
+        assert!(app.container_scroll.get("nav").copied().unwrap_or(0) > 0);
+        assert_eq!(
+            app.container_scroll.get("main").copied().unwrap_or(0),
+            main_offset
+        );
+        assert_eq!(app.scroll, 0);
+
+        // The Symbol index TOC button navigates to the searchable index, and
+        // search_shortcut focuses its synthetic search field for filtering.
+        let dialog: Dialog =
+            crate::ratml::parse_dialog(include_str!("../reference.ratml")).unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let _ = render_lines(&mut app, 100, 30);
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let lines = render_lines(&mut app, 100, 30);
+        let rendered = lines.join("\n");
+        assert!(app.container_scroll.get("nav").copied().unwrap_or(0) > 0);
+        assert_eq!(app.container_scroll.get("main").copied().unwrap_or(0), 0);
+        assert!(rendered.contains("! · conditions"), "{rendered}");
+        app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for ch in "clipboard".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        let lines = render_lines(&mut app, 100, 30);
+        let rendered = lines.join("\n");
+        assert!(rendered.contains("search: clipboard"), "{rendered}");
+        assert!(rendered.contains("clipboard · code"), "{rendered}");
+    }
+
+    #[test]
+    fn box_renders_configured_border_style_color_and_background() {
+        use ratatui::style::Color;
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r##"<ratl padding="0">
+                <buttons/>
+                <box id="panel" direction="column" width="20" borders="bottom"
+                     border-style="double" border-color="#ff8800" background="#112233">
+                    <label>hi</label>
+                </box>
+            </ratl>"##,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let lines = render_lines(&mut app, 30, 10);
+        assert!(lines.iter().any(|line| line.contains("hi")), "{lines:?}");
+        let row = lines.iter().position(|line| line.contains("hi")).unwrap();
+        let border_row = lines.iter().position(|line| line.contains('═'));
+        assert!(border_row.is_some(), "{lines:?}");
+        let backend = TestBackend::new(30, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let border_y = border_row.unwrap() as u16;
+        let border_x = (0..30)
+            .find(|&x| buffer[(x, border_y)].symbol() == "═")
+            .unwrap();
+        assert_eq!(
+            buffer[(border_x, border_y)].fg,
+            Color::Rgb(0xff, 0x88, 0x00)
+        );
+        assert_eq!(
+            buffer[(border_x, border_y)].bg,
+            Color::Rgb(0x11, 0x22, 0x33)
+        );
+        let label_x = (0..30)
+            .find(|&x| buffer[(x, row as u16)].symbol() == "h")
+            .unwrap();
+        assert_eq!(
+            buffer[(label_x, row as u16)].bg,
+            Color::Rgb(0x11, 0x22, 0x33)
+        );
+    }
+
+    #[test]
+    fn scrollable_layouts_scroll_independently_and_navigate_to_targets() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut dialog = crate::ratml::parse_dialog(
+            r#"<ratl border="none" initial-focus="jump">
+                <layout id="side" x="0" y="0" width="25%" height="100%"
+                        border="left" overflow="scroll" padding="1" gap="1">
+                    <label>side 1</label><label>side 2</label><label>side 3</label>
+                    <label>side 4</label><label>side 5</label><label>side 6</label>
+                    <buttons>
+                        <button id="jump" label="jump" action="navigate:target"/>
+                    </buttons>
+                </layout>
+                <layout id="main" x="25%" y="0" width="75%" height="100%"
+                        border="none" overflow="scroll" padding="1">
+                    <label>start</label>
+                    <label>row 1</label><label>row 2</label><label>row 3</label>
+                    <label>row 4</label><label>row 5</label><label>row 6</label>
+                    <label>row 7</label><label>row 8</label><label>row 9</label>
+                    <box id="target" border="none"><label>target content</label></box>
+                </layout>
+            </ratl>"#,
+        )
+        .unwrap();
+        dialog.hoist_layout_buttons();
+        let mut app = App::new(dialog).unwrap();
+        let lines = render_lines(&mut app, 80, 12);
+        assert!(lines.join("\n").contains("side 1"));
+        assert!(lines.join("\n").contains("start"));
+        assert_eq!(app.scroll, 0);
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let lines = render_lines(&mut app, 80, 12);
+        let rendered = lines.join("\n");
+        assert!(
+            app.container_scroll.get("main").copied().unwrap_or(0) > 0,
+            "main should scroll: {:?}",
+            app.container_scroll
+        );
+        assert_eq!(app.container_scroll.get("side").copied().unwrap_or(0), 0);
+        assert_eq!(app.scroll, 0);
+        assert!(rendered.contains("target content"), "{rendered}");
+        // Side layout remains visible and fixed while the main layout scrolls.
+        assert!(rendered.contains("side 1"));
+
+        // PageDown while the inline side button is focused scrolls the side
+        // layout locally without moving the global canvas.
+        app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        let _ = render_lines(&mut app, 80, 12);
+        assert!(
+            app.container_scroll.get("side").copied().unwrap_or(0) > 0,
+            "{:?}",
+            app.container_scroll
+        );
+        assert_eq!(app.scroll, 0);
+    }
+
+    #[test]
+    fn page_keys_scroll_focused_box_locally() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r#"<ratl>
+                <buttons/>
+                <box id="panel" overflow="scroll" height="4" direction="column"
+                     padding="0" border="none">
+                    <text id="a" label="a"/>
+                    <text id="b" label="b"/>
+                    <text id="c" label="c"/>
+                    <text id="d" label="d"/>
+                    <text id="e" label="e"/>
+                    <text id="f" label="f"/>
+                </box>
+            </ratl>"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let _ = render_lines(&mut app, 40, 10);
+        app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        let _ = render_lines(&mut app, 40, 10);
+        assert!(app.container_scroll.get("panel").copied().unwrap_or(0) > 0);
+        assert_eq!(app.scroll, 0);
     }
 
     #[test]

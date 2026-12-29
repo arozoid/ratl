@@ -144,6 +144,7 @@ fn parse_hex_color(hex: &str) -> Result<Color, String> {
 #[serde(default, deny_unknown_fields)]
 pub struct StyleSpec {
     pub fg: Option<ColorValue>,
+    #[serde(alias = "background")]
     pub bg: Option<ColorValue>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
@@ -499,12 +500,14 @@ impl Theme {
         Style::default().fg(self.foreground.0).bg(self.background.0)
     }
 
+    // Content styles leave the background unset so panels and layouts with
+    // their own background color show through their children.
     pub fn label(&self) -> Style {
-        Style::default().fg(self.label.0).bg(self.background.0)
+        Style::default().fg(self.label.0)
     }
 
     pub fn muted(&self) -> Style {
-        Style::default().fg(self.muted.0).bg(self.background.0)
+        Style::default().fg(self.muted.0)
     }
 
     pub fn focus(&self) -> Style {
@@ -521,17 +524,16 @@ impl Theme {
     }
 
     pub fn accent(&self) -> Style {
-        Style::default().fg(self.accent.0).bg(self.background.0)
+        Style::default().fg(self.accent.0)
     }
 
     pub fn border(&self) -> Style {
-        Style::default().fg(self.border.0).bg(self.background.0)
+        Style::default().fg(self.border.0)
     }
 
     pub fn title(&self) -> Style {
         Style::default()
             .fg(self.title.0)
-            .bg(self.background.0)
             .add_modifier(Modifier::BOLD)
     }
 }
@@ -691,7 +693,7 @@ impl Spacing {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TableBorders {
     #[default]
@@ -703,6 +705,22 @@ pub enum TableBorders {
     Right,
     Bottom,
     Left,
+}
+
+impl TableBorders {
+    pub fn as_borders(self) -> ratatui::widgets::Borders {
+        use ratatui::widgets::Borders;
+        match self {
+            Self::None => Borders::NONE,
+            Self::All => Borders::ALL,
+            Self::Horizontal => Borders::TOP | Borders::BOTTOM,
+            Self::Vertical => Borders::LEFT | Borders::RIGHT,
+            Self::Top => Borders::TOP,
+            Self::Right => Borders::RIGHT,
+            Self::Bottom => Borders::BOTTOM,
+            Self::Left => Borders::LEFT,
+        }
+    }
 }
 
 impl BorderStyle {
@@ -789,8 +807,9 @@ impl BorderStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ButtonAction {
+    #[default]
     Submit,
     Cancel,
     /// Reset every control in the dialog to its declared default.
@@ -805,6 +824,8 @@ pub enum ButtonAction {
     Scroll(String),
     /// Move focus to an element and scroll it into view (`move:<id>`).
     Move(String),
+    /// Bring an element into view, focusing it when focusable (`navigate:<id>`).
+    Navigate(String),
     FocusNext,
     FocusPrevious,
     SubmitSection(String),
@@ -813,12 +834,6 @@ pub enum ButtonAction {
     ChoiceNext(String),
     /// Move a choice control's selection to the previous option.
     ChoicePrevious(String),
-}
-
-impl Default for ButtonAction {
-    fn default() -> Self {
-        Self::Submit
-    }
 }
 
 impl<'de> Deserialize<'de> for ButtonAction {
@@ -839,6 +854,8 @@ impl<'de> Deserialize<'de> for ButtonAction {
                 reset_box: Option<String>,
                 #[serde(default)]
                 focus: Option<String>,
+                #[serde(default)]
+                navigate: Option<String>,
             },
         }
         match RawAction::deserialize(deserializer)? {
@@ -848,6 +865,7 @@ impl<'de> Deserialize<'de> for ButtonAction {
                 reset,
                 reset_box,
                 focus,
+                navigate,
             } => {
                 if let Some(id) = reset {
                     return Ok(Self::ResetControl(id));
@@ -857,6 +875,9 @@ impl<'de> Deserialize<'de> for ButtonAction {
                 }
                 if let Some(id) = focus {
                     return Ok(Self::Focus(id));
+                }
+                if let Some(id) = navigate {
+                    return Ok(Self::Navigate(id));
                 }
                 parse_button_action(action.as_deref().unwrap_or("submit")).map_err(D::Error::custom)
             }
@@ -898,6 +919,11 @@ fn parse_button_action(text: &str) -> Result<ButtonAction, String> {
                     "move:",
                     "move",
                     ButtonAction::Move as fn(String) -> ButtonAction,
+                ),
+                (
+                    "navigate:",
+                    "navigate",
+                    ButtonAction::Navigate as fn(String) -> ButtonAction,
                 ),
                 (
                     "submit:",
@@ -1041,12 +1067,13 @@ impl HotkeySpec {
                 Some(id) => ButtonAction::ResetControl(id.to_owned()),
                 None => ButtonAction::Reset,
             },
-            "focus" | "scroll" | "move" | "choice-next" | "choice-previous" => {
+            "focus" | "scroll" | "move" | "navigate" | "choice-next" | "choice-previous" => {
                 let id = target
                     .ok_or_else(|| format!("hotkey action {action:?} requires an id attribute"))?;
                 match action {
                     "focus" => ButtonAction::Focus(id.to_owned()),
                     "scroll" => ButtonAction::Scroll(id.to_owned()),
+                    "navigate" => ButtonAction::Navigate(id.to_owned()),
                     "choice-next" => ButtonAction::ChoiceNext(id.to_owned()),
                     "choice-previous" => ButtonAction::ChoicePrevious(id.to_owned()),
                     _ => ButtonAction::Move(id.to_owned()),
@@ -1424,6 +1451,15 @@ pub enum Element {
         direction: Direction,
         #[serde(default)]
         border: BorderStyle,
+        /// Which border sides to draw; overrides the side shortcuts in `border`.
+        #[serde(default)]
+        borders: Option<TableBorders>,
+        /// Border glyph style, independent of `border` side shortcuts.
+        #[serde(default)]
+        border_style: Option<BorderStyle>,
+        /// Border foreground color; defaults to `style.fg` or the theme border color.
+        #[serde(default, alias = "border_fg")]
+        border_color: Option<ColorValue>,
         #[serde(default)]
         x: Option<Dimension>,
         #[serde(default)]
@@ -1442,6 +1478,15 @@ pub enum Element {
         padding: u16,
         #[serde(default)]
         gap: u16,
+        /// Clip or locally scroll overflowing layout content (`scroll` needs an id).
+        #[serde(default)]
+        overflow: Overflow,
+        /// Arrange inline layout buttons in a `row` (default) or `column`.
+        #[serde(default = "default_buttons_direction")]
+        buttons_direction: Direction,
+        /// Panel fill color; overrides `style.bg` when set.
+        #[serde(default)]
+        background: Option<ColorValue>,
         #[serde(default)]
         style: StyleSpec,
         #[serde(flatten)]
@@ -1482,8 +1527,19 @@ pub enum Element {
         search_style: StyleSpec,
         #[serde(default)]
         direction: Direction,
+        /// Legacy combined border shortcut and glyph style; `borders` and
+        /// `border_style` override the sides and glyphs independently.
         #[serde(default)]
         border: BorderStyle,
+        /// Which border sides to draw; overrides the side shortcuts in `border`.
+        #[serde(default)]
+        borders: Option<TableBorders>,
+        /// Border glyph style, independent of `border` side shortcuts.
+        #[serde(default)]
+        border_style: Option<BorderStyle>,
+        /// Border foreground color; defaults to `style.fg` or the theme border color.
+        #[serde(default, alias = "border_fg")]
+        border_color: Option<ColorValue>,
         /// Fixed width when this box is a direct child of a row. Flexible
         /// siblings share the remaining space.
         #[serde(default)]
@@ -1495,6 +1551,9 @@ pub enum Element {
         padding: u16,
         #[serde(default)]
         gap: u16,
+        /// Panel fill color; overrides `style.bg` when set.
+        #[serde(default)]
+        background: Option<ColorValue>,
         #[serde(default)]
         style: StyleSpec,
         #[serde(flatten)]
@@ -1851,6 +1910,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_buttons_direction() -> Direction {
+    Direction::Row
+}
+
 impl Element {
     pub fn children(&self) -> Option<&[Element]> {
         match self {
@@ -1888,6 +1951,22 @@ impl Element {
                 id, interactive, ..
             } => interactive.then_some(id),
             _ => None,
+        }
+    }
+
+    /// Any id that an action or anchor can target: interactive controls,
+    /// containers, graphs, code blocks, progress indicators, and tables.
+    pub fn target_id(&self) -> Option<&str> {
+        match self {
+            Self::Layout { id, .. }
+            | Self::Box { id, .. }
+            | Self::ShapeGraph { id, .. }
+            | Self::BarGraph { id, .. }
+            | Self::LineGraph { id, .. }
+            | Self::Code { id, .. }
+            | Self::Progress { id, .. } => id.as_deref(),
+            Self::Table { id, .. } => Some(id),
+            _ => self.control_id(),
         }
     }
 
@@ -2002,13 +2081,11 @@ impl Dialog {
                         buttons: inline,
                         button_indices,
                         ..
-                    } => {
-                        if !inline.is_empty() {
-                            button_indices.clear();
-                            for button in inline.drain(..) {
-                                button_indices.push(buttons.len());
-                                buttons.push(button);
-                            }
+                    } if !inline.is_empty() => {
+                        button_indices.clear();
+                        for button in inline.drain(..) {
+                            button_indices.push(buttons.len());
+                            buttons.push(button);
                         }
                     }
                     _ => {}
@@ -2062,7 +2139,9 @@ impl Dialog {
 
         let mut control_ids = HashSet::new();
         let mut box_ids = HashSet::new();
+        let mut target_ids = HashSet::new();
         collect_ids_and_boxes(&self.children, &mut control_ids, &mut box_ids);
+        collect_target_ids(&self.children, &mut target_ids);
         validate_filter_targets(&self.children, &control_ids, &box_ids)?;
 
         let mut button_ids = HashSet::new();
@@ -2090,6 +2169,7 @@ impl Dialog {
                 "button",
                 &control_ids,
                 &box_ids,
+                &target_ids,
                 &button_ids,
                 &self.children,
             )?;
@@ -2106,6 +2186,7 @@ impl Dialog {
                 "hotkey",
                 &control_ids,
                 &box_ids,
+                &target_ids,
                 &button_ids,
                 &self.children,
             )?;
@@ -2119,6 +2200,7 @@ fn validate_action_target(
     owner: &str,
     control_ids: &HashSet<String>,
     box_ids: &HashSet<String>,
+    target_ids: &HashSet<String>,
     button_ids: &HashSet<String>,
     children: &[Element],
 ) -> Result<(), String> {
@@ -2139,8 +2221,13 @@ fn validate_action_target(
             }
         }
         ButtonAction::Scroll(id) => {
-            if !control_ids.contains(id) && !box_ids.contains(id) && !button_ids.contains(id) {
+            if !target_ids.contains(id) && !button_ids.contains(id) {
                 return Err(format!("{owner} scroll target {id:?} does not exist"));
+            }
+        }
+        ButtonAction::Navigate(id) => {
+            if !target_ids.contains(id) && !button_ids.contains(id) {
+                return Err(format!("{owner} navigate target {id:?} does not exist"));
             }
         }
         ButtonAction::SubmitSection(id) => {
@@ -2155,12 +2242,12 @@ fn validate_action_target(
                 ));
             }
         }
-        ButtonAction::ChoiceNext(id) | ButtonAction::ChoicePrevious(id) => {
-            if !is_choice_control(children, id) {
-                return Err(format!(
-                    "{owner} choice target {id:?} is not a radio or select"
-                ));
-            }
+        ButtonAction::ChoiceNext(id) | ButtonAction::ChoicePrevious(id)
+            if !is_choice_control(children, id) =>
+        {
+            return Err(format!(
+                "{owner} choice target {id:?} is not a radio or select"
+            ));
         }
         _ => {}
     }
@@ -2257,6 +2344,17 @@ fn collect_ids_and_boxes(
     }
 }
 
+fn collect_target_ids(elements: &[Element], target_ids: &mut HashSet<String>) {
+    for element in elements {
+        if let Some(id) = element.target_id() {
+            target_ids.insert(id.to_owned());
+        }
+        if let Some(children) = element.children() {
+            collect_target_ids(children, target_ids);
+        }
+    }
+}
+
 fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<(), String> {
     for element in elements {
         if let Some(id) = element.control_id() {
@@ -2284,9 +2382,11 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
 
         match element {
             Element::Layout {
+                id,
                 width,
                 height,
                 padding,
+                overflow,
                 ..
             } => {
                 if *padding > 20 {
@@ -2296,6 +2396,11 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
                     if matches!(value, Some(Dimension::Cells(0))) {
                         return Err(format!("layout {name} must be greater than zero"));
                     }
+                }
+                if *overflow == Overflow::Scroll
+                    && id.as_deref().is_none_or(|id| id.trim().is_empty())
+                {
+                    return Err("scrollable layouts need an id".to_owned());
                 }
             }
             Element::Box {
@@ -2312,7 +2417,9 @@ fn validate_elements(elements: &[Element], ids: &mut HashSet<String>) -> Result<
                 if matches!(width, Some(Dimension::Cells(0))) {
                     return Err("box width must be greater than zero".to_owned());
                 }
-                if *overflow == Overflow::Scroll && id.is_none() {
+                if *overflow == Overflow::Scroll
+                    && id.as_deref().is_none_or(|id| id.trim().is_empty())
+                {
                     return Err("scrollable boxes need an id".to_owned());
                 }
                 if *search == SearchMode::None {
@@ -2662,6 +2769,48 @@ mod tests {
                 .validate()
                 .is_err_and(|err| err.contains("max_items"))
         );
+    }
+
+    #[test]
+    fn navigate_action_parses_and_validates_targets() {
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r#"<ratl>
+                <progress id="load" value="10" max="100"/>
+                <code id="snippet">hello</code>
+                <table id="rows" interactive="false" headers="a"><row><cell>x</cell></row></table>
+                <box id="panel"><label>panel</label></box>
+                <buttons>
+                    <button id="go" label="go" action="navigate:rows"/>
+                    <button id="go2" label="go2" action="navigate:load"/>
+                    <button id="go3" label="go3" action="navigate:panel"/>
+                </buttons>
+            </ratl>"#,
+        )
+        .unwrap();
+        dialog.validate().unwrap();
+        let json: Dialog = serde_json::from_value(serde_json::json!({
+            "children": [{"type": "label", "text": "x"}],
+            "buttons": [
+                {"label": "Go", "action": {"navigate": "panel"}},
+                {"label": "Go2", "action": "navigate:snippet"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            json.buttons[0].action,
+            ButtonAction::Navigate("panel".into())
+        );
+        assert_eq!(
+            json.buttons[1].action,
+            ButtonAction::Navigate("snippet".into())
+        );
+
+        let bad: Dialog = serde_json::from_value(serde_json::json!({
+            "children": [{"type": "label", "text": "x"}],
+            "buttons": [{"label": "Bad", "action": "navigate:missing"}]
+        }))
+        .unwrap();
+        assert!(bad.validate().unwrap_err().contains("navigate target"));
     }
 
     #[test]
@@ -3082,6 +3231,80 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(default.border, BorderStyle::Rounded);
+    }
+
+    #[test]
+    fn layout_borders_colors_and_background_parse() {
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r##"<ratl>
+                <layout id="panel" x="0" y="0" width="50%" height="40%"
+                        borders="bottom" border-style="dashed"
+                        border-color="#ff8800" background="#112233">
+                    <label>content</label>
+                </layout>
+            </ratl>"##,
+        )
+        .unwrap();
+        dialog.validate().unwrap();
+        match &dialog.children[0] {
+            Element::Layout {
+                border_style,
+                borders,
+                border_color,
+                background,
+                ..
+            } => {
+                assert_eq!(*borders, Some(TableBorders::Bottom));
+                assert_eq!(*border_style, Some(BorderStyle::Dashed));
+                assert_eq!(
+                    border_color.map(|color| color.0),
+                    Some(Color::Rgb(0xff, 0x88, 0x00))
+                );
+                assert_eq!(
+                    background.map(|color| color.0),
+                    Some(Color::Rgb(0x11, 0x22, 0x33))
+                );
+            }
+            other => panic!("expected layout, got {other:?}"),
+        }
+
+        let json: Dialog = serde_json::from_value(serde_json::json!({
+            "children": [{
+                "type": "layout",
+                "id": "panel",
+                "borders": "right",
+                "border_style": "double",
+                "border_color": "red",
+                "background": "#010203",
+                "style": {"background": "#445566"},
+                "children": [{"type": "label", "text": "content"}]
+            }]
+        }))
+        .unwrap();
+        json.validate().unwrap();
+        match &json.children[0] {
+            Element::Layout {
+                border_style,
+                borders,
+                border_color,
+                background,
+                style,
+                ..
+            } => {
+                assert_eq!(*borders, Some(TableBorders::Right));
+                assert_eq!(*border_style, Some(BorderStyle::Double));
+                assert_eq!(border_color.map(|color| color.0), Some(Color::Red));
+                assert_eq!(
+                    background.map(|color| color.0),
+                    Some(Color::Rgb(0x01, 0x02, 0x03))
+                );
+                assert_eq!(
+                    style.bg.map(|color| color.0),
+                    Some(Color::Rgb(0x44, 0x55, 0x66))
+                );
+            }
+            other => panic!("expected layout, got {other:?}"),
+        }
     }
 
     #[test]

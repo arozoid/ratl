@@ -177,6 +177,24 @@ pub struct MouseRegion {
     pub target: MouseTarget,
 }
 
+/// Location of an element in the coordinate space of its nearest enclosing
+/// scroll container (or the global content buffer when `container` is `None`).
+#[derive(Debug, Clone)]
+pub struct ScrollTargetInfo {
+    pub container: Option<String>,
+    pub rect: Rect,
+}
+
+/// Geometry of a locally scrollable box or layout viewport. `viewport` is in
+/// the coordinate space of `parent`, and `content_height` is the full content
+/// height before clipping.
+#[derive(Debug, Clone)]
+pub struct ScrollContainerInfo {
+    pub parent: Option<String>,
+    pub viewport: Rect,
+    pub content_height: u16,
+}
+
 /// An in-place numeric editor opened by Enter or a double click on a slider.
 #[derive(Debug, Clone)]
 pub struct SliderEdit {
@@ -228,8 +246,15 @@ pub struct App {
     pending_filter_reset: HashSet<String>,
     /// Rendered content rects by element id, used by scroll hotkeys.
     pub focus_rects: HashMap<String, Rect>,
+    /// Unclipped element locations relative to their enclosing scroll container.
+    pub scroll_targets: HashMap<String, ScrollTargetInfo>,
+    /// Rendered local scroll container geometry keyed by box/layout id.
+    pub scroll_containers: HashMap<String, ScrollContainerInfo>,
     /// Height of the visible content viewport on the last draw.
     pub content_height: u16,
+    /// Most recently targeted local scroll container, used by PageUp/PageDown
+    /// when focus is not inside a scrollable box or layout.
+    active_scroll_container: Option<String>,
 }
 
 impl App {
@@ -304,7 +329,10 @@ impl App {
             filter_links,
             pending_filter_reset: HashSet::new(),
             focus_rects: HashMap::new(),
+            scroll_targets: HashMap::new(),
+            scroll_containers: HashMap::new(),
             content_height: 0,
+            active_scroll_container: None,
         };
         Ok(app)
     }
@@ -468,10 +496,10 @@ impl App {
                     }
                     _ => {}
                 }
-                if let Some(children) = element.children() {
-                    if let Some(found) = find(children, id) {
-                        return Some(found);
-                    }
+                if let Some(children) = element.children()
+                    && let Some(found) = find(children, id)
+                {
+                    return Some(found);
                 }
             }
             None
@@ -1117,21 +1145,49 @@ impl App {
     }
 
     fn scroll_container(&mut self, id: &str, direction: i32) {
+        self.active_scroll_container = Some(id.to_owned());
+        let max_scroll = self.scroll_containers.get(id).map_or(u16::MAX, |info| {
+            info.content_height.saturating_sub(info.viewport.height)
+        });
         let offset = self.container_scroll.entry(id.to_owned()).or_default();
         if direction < 0 {
             *offset = offset.saturating_sub(direction.unsigned_abs() as u16);
         } else {
             *offset = offset.saturating_add(direction as u16);
         }
+        *offset = (*offset).min(max_scroll);
         self.manual_scroll = false;
     }
 
     fn scroll_focused_box(&mut self, direction: i32) -> bool {
-        let Some(control_id) = self.focused_control() else {
+        let focused_button = self
+            .focused_button()
+            .and_then(|index| self.dialog.buttons.get(index))
+            .map(|button| button.name().to_owned());
+        let target = self
+            .focused_control()
+            .map(str::to_owned)
+            .or(focused_button)
+            .or_else(|| {
+                self.active_scroll_container
+                    .clone()
+                    .filter(|id| self.scroll_containers.contains_key(id))
+            });
+        let Some(control_id) = target else {
             return false;
         };
-        let Some(box_id) = find_scroll_box(&self.dialog.children, control_id, None) else {
-            return false;
+        let box_id = if self.scroll_containers.contains_key(&control_id) {
+            control_id
+        } else {
+            let Some(found) = find_scroll_box_for_focus(
+                &self.dialog.children,
+                &control_id,
+                &self.dialog.buttons,
+                None,
+            ) else {
+                return false;
+            };
+            found
         };
         self.scroll_container(
             &box_id,
@@ -1282,6 +1338,13 @@ impl App {
                 self.scroll_to_target(&id);
                 KeyAction::Continue
             }
+            ButtonAction::Navigate(id) => {
+                if let Some(position) = self.focus_target_position(&id) {
+                    self.set_focus(position);
+                }
+                self.scroll_to_target(&id);
+                KeyAction::Continue
+            }
             ButtonAction::FocusNext => {
                 self.move_focus(1);
                 KeyAction::Continue
@@ -1307,12 +1370,11 @@ impl App {
                 KeyAction::Continue
             }
             ButtonAction::SubmitSection(id) => {
-                let Some(Element::Box { children, .. }) =
-                    Self::find_box_element(&self.dialog.children, &id)
-                else {
-                    return KeyAction::Continue;
+                let children = match Self::find_box_element(&self.dialog.children, &id) {
+                    Some(Element::Box { children, .. })
+                    | Some(Element::Layout { children, .. }) => children.clone(),
+                    _ => return KeyAction::Continue,
                 };
-                let children = children.clone();
                 self.submit_with_hotkey(Some(format!("section:{id}")), Some(&children), hotkey)
             }
         }
@@ -1330,14 +1392,53 @@ impl App {
     }
 
     fn scroll_to_target(&mut self, id: &str) {
-        let Some(rect) = self.focus_rects.get(id).copied() else {
+        // Navigating to a scroll container itself shows its top.
+        if self.scroll_containers.contains_key(id) {
+            self.container_scroll.insert(id.to_owned(), 0);
+            self.active_scroll_container = Some(id.to_owned());
+        }
+        let Some(target) = self.scroll_targets.get(id).cloned() else {
+            if let Some(rect) = self.focus_rects.get(id).copied() {
+                let height = self.content_height.max(1);
+                if rect.y < self.scroll {
+                    self.scroll = rect.y;
+                } else if rect.bottom() > self.scroll.saturating_add(height) {
+                    self.scroll = rect.bottom().saturating_sub(height);
+                }
+                self.manual_scroll = true;
+            }
             return;
         };
+        if target.container.is_some() {
+            self.active_scroll_container = target.container.clone();
+        }
+        let mut container = target.container;
+        let mut rect = target.rect;
+        while let Some(container_id) = container {
+            let Some(info) = self.scroll_containers.get(&container_id).cloned() else {
+                break;
+            };
+            let view_height = info.viewport.height.max(1);
+            let max_scroll = info.content_height.saturating_sub(view_height);
+            let mut offset = self
+                .container_scroll
+                .get(&container_id)
+                .copied()
+                .unwrap_or(0)
+                .min(max_scroll);
+            if rect.y < offset || rect.bottom() > offset.saturating_add(view_height) {
+                // Align the target's top edge when it is out of view so
+                // navigation links land on the start of the target section.
+                offset = rect.y;
+            }
+            offset = offset.min(max_scroll);
+            self.container_scroll.insert(container_id, offset);
+            rect = info.viewport;
+            container = info.parent;
+        }
         let height = self.content_height.max(1);
-        if rect.y < self.scroll {
+        if rect.y < self.scroll || rect.bottom() > self.scroll.saturating_add(height) {
             self.scroll = rect.y;
-        } else if rect.bottom() > self.scroll.saturating_add(height) {
-            self.scroll = rect.bottom().saturating_sub(height);
         }
         self.manual_scroll = true;
     }
@@ -1828,12 +1929,14 @@ impl App {
 
     fn find_box_element<'a>(elements: &'a [Element], id: &str) -> Option<&'a Element> {
         for element in elements {
-            if let Element::Box {
-                id: Some(box_id), ..
-            } = element
-                && box_id == id
-            {
-                return Some(element);
+            match element {
+                Element::Box {
+                    id: Some(box_id), ..
+                }
+                | Element::Layout {
+                    id: Some(box_id), ..
+                } if box_id == id => return Some(element),
+                _ => {}
             }
             if let Some(children) = element.children()
                 && let Some(found) = Self::find_box_element(children, id)
@@ -1852,6 +1955,11 @@ impl App {
                 let mut ids = Vec::new();
                 collect_control_ids(children, &mut ids);
                 (*search != crate::model::SearchMode::None, ids)
+            }
+            Some(Element::Layout { children, .. }) => {
+                let mut ids = Vec::new();
+                collect_control_ids(children, &mut ids);
+                (false, ids)
             }
             _ => return,
         };
@@ -2077,7 +2185,7 @@ impl App {
                 }
                 let part = (*cursor / 3).min(2);
                 let maximum = if part == 0 { 23 } else { 59 };
-                time[part] = (time[part] as i32 + delta).rem_euclid(maximum as i32 + 1) as u32;
+                time[part] = (time[part] as i32 + delta).rem_euclid(maximum + 1) as u32;
                 let include_seconds = value.matches(':').count() > 1;
                 *value = if include_seconds {
                     format!("{:02}:{:02}:{:02}", time[0], time[1], time[2])
@@ -2289,9 +2397,9 @@ impl App {
                 }
                 if let Some(ControlState::Bool(value)) = self.states.get_mut(&id) {
                     *value = !*value;
-                } else if self.radio_activation.get(&id) == Some(&RadioActivation::Enter) {
-                    self.change_choice(&id, 1);
-                } else if matches!(self.states.get(&id), Some(ControlState::Choice { .. })) {
+                } else if self.radio_activation.get(&id) == Some(&RadioActivation::Enter)
+                    || matches!(self.states.get(&id), Some(ControlState::Choice { .. }))
+                {
                     self.change_choice(&id, 1);
                 }
                 None
@@ -2844,21 +2952,61 @@ fn collect_control_ids(elements: &[Element], ids: &mut Vec<String>) {
     }
 }
 
-fn find_scroll_box(elements: &[Element], control_id: &str, parent: Option<&str>) -> Option<String> {
+fn find_scroll_box_for_focus(
+    elements: &[Element],
+    focus_id: &str,
+    buttons: &[crate::model::ButtonSpec],
+    parent: Option<&str>,
+) -> Option<String> {
     for element in elements {
         let scroll_box = match element {
             Element::Box {
                 id: Some(id),
                 overflow: crate::model::Overflow::Scroll,
                 ..
+            }
+            | Element::Layout {
+                id: Some(id),
+                overflow: crate::model::Overflow::Scroll,
+                ..
             } => Some(id.as_str()),
             _ => parent,
         };
-        if element.control_id() == Some(control_id) {
+        if element.control_id() == Some(focus_id) {
+            return scroll_box.map(str::to_owned);
+        }
+        // Searchable boxes and selects expose synthetic search controls that
+        // are focusable but are not returned by `Element::control_id`.
+        match element {
+            Element::Box {
+                id: Some(id),
+                search,
+                ..
+            } if *search != crate::model::SearchMode::None
+                && format!("__ratl_search_{id}") == focus_id =>
+            {
+                return scroll_box.map(str::to_owned);
+            }
+            Element::Select { id, search, .. }
+                if *search != crate::model::SearchMode::None
+                    && format!("__ratl_search_{id}") == focus_id =>
+            {
+                return scroll_box.map(str::to_owned);
+            }
+            _ => {}
+        }
+        if let Element::Layout { button_indices, .. } | Element::Footer { button_indices, .. } =
+            element
+            && button_indices.iter().any(|&index| {
+                buttons
+                    .get(index)
+                    .is_some_and(|button| button.name() == focus_id)
+            })
+        {
             return scroll_box.map(str::to_owned);
         }
         if let Some(children) = element.children()
-            && let Some(found) = find_scroll_box(children, control_id, scroll_box)
+            && let Some(found) = find_scroll_box_for_focus(children, focus_id, buttons, scroll_box)
         {
             return Some(found);
         }
@@ -3072,6 +3220,7 @@ fn button_action_name(action: &ButtonAction) -> String {
         ButtonAction::Focus(id) => format!("focus:{id}"),
         ButtonAction::Scroll(id) => format!("scroll:{id}"),
         ButtonAction::Move(id) => format!("move:{id}"),
+        ButtonAction::Navigate(id) => format!("navigate:{id}"),
         ButtonAction::FocusNext => "focus-next".to_owned(),
         ButtonAction::FocusPrevious => "focus-previous".to_owned(),
         ButtonAction::SubmitSection(id) => format!("submit:{id}"),

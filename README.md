@@ -30,7 +30,7 @@ Contains a theme, symbols, hotkeys, layout elements, and an optional footer. Glo
 
 ### `<box>`, `<fieldset>`, `<row>`, `<column>`, `<grid>`: layout
 
-Containers group and place elements. Options vary by element and include `id`, `title`, `direction`, `width`, `height`, `align`, `justify`, `wrap`, `flex`, `overflow`, `visibility`, `gap`, `padding`, `border`, and `search`. A searchable box or fieldset uses `search="contains"` or `search="fuzzy"`; its title, ids, labels, descriptions, and child content are searchable. Search inputs can be styled with `search-style` / `search-*` attributes (for example `search-fg`, `search-bg`, `search-bold`).
+Containers group and place elements. Options vary by element and include `id`, `title`, `direction`, `width`, `height`, `align`, `justify`, `wrap`, `flex`, `overflow`, `visibility`, `gap`, `padding`, `border`, `borders`, `border-style`, `border-color` (`border-fg`), `background`, and `search`. A searchable box or fieldset uses `search="contains"` or `search="fuzzy"`; its title, ids, labels, descriptions, and child content are searchable. Search inputs can be styled with `search-style` / `search-*` attributes (for example `search-fg`, `search-bg`, `search-bold`). `overflow="scroll"` on a box with an `id` scrolls that box locally while surrounding content stays fixed; `overflow="clip"` clips overflow, and `overflow="visible"` (default) does not clip.
 
 ```xml
 <fieldset id="network" title="network" search="contains">
@@ -43,16 +43,20 @@ Containers group and place elements. Options vary by element and include `id`, `
 
 A top-level `<layout>` replaces the centered dialog card and is positioned directly on the terminal canvas without an outer box. Multiple layouts can share the canvas.
 
-Options include `id`, `title`, `direction`, `border`, `x`, `y`, `width`, `height`, `align`, `justify`, `cross-align`, `padding`, `gap`, `style`, and `visibility`. Positions and sizes accept cells or percentages. Inline `<buttons>` inside a layout are added to dialog focus and actions.
+Options include `id`, `title`, `direction`, `border`, `borders`, `border-style`, `border-color` (`border-fg`), `x`, `y`, `width`, `height`, `align`, `justify`, `cross-align`, `padding`, `gap`, `overflow`, `buttons-direction`, `background`, `style`, and flattened control metadata (`visible-when`, `enabled-when`, `required-when`, etc.). Positions and sizes accept cells or percentages; an explicit layout height percentage resolves against the canvas height remaining after pinned top/bottom footers. `overflow` accepts `visible`, `clip`, or `scroll`; `scroll` requires a non-empty `id` and scrolls only that layout's content, so one pane can scroll while another stays fixed. `buttons-direction` arranges inline layout buttons in a `row` (default) or `column`. Inline `<buttons>` inside a layout are added to dialog focus and actions.
+
+`border` is a legacy side shortcut and glyph style; `borders` (`none`/`all`/`horizontal`/`vertical`/`top`/`right`/`bottom`/`left`) overrides side selection, `border-style` selects the glyph independently, and `border-color` overrides the border foreground. `background` fills the layout or box, including borders and title, and is inherited by descendants unless overridden.
 
 A `<footer>` pins a label or button row to the top or bottom edge. Options are `position` (`top` or `bottom`, default `bottom`), `alignment` (`left`, `center`, or `right`), `separator`, and `style`. Inline `<buttons>` are supported inside a footer. Top-level footers stay outside the centered dialog card as well as in boundless layout mode.
 
 ```xml
 <ratl border="none">
-    <layout id="side" x="0" y="0" width="30%" border="left" padding="1">
+    <layout id="side" x="0" y="0" width="30%" height="100%" border="left"
+            overflow="scroll" padding="1">
         <label>navigation</label>
     </layout>
-    <layout id="main" x="30%" y="0" width="70%" padding="1" gap="1">
+    <layout id="main" x="30%" y="0" width="70%" height="100%" border="none"
+            overflow="scroll" padding="1" gap="1">
         <label>content</label>
         <buttons>
             <button label="close" action="cancel"/>
@@ -68,7 +72,7 @@ A `<footer>` pins a label or button row to the top or bottom edge. Options are `
 
 Hotkeys are resolved before control input. Each `<hotkey>` accepts `key`, `action`, an optional `id` for element-targeted actions, and optional `while-typing` (`"true"` to let a plain-character binding fire while a text control is focused; default ignored while typing). Keys support combos such as `ctrl+s`, `ctrl+r`, `esc`, `enter`, `f2`, and `shift+tab`.
 
-Actions are `quit`/`exit`/`cancel`, `return`/`save`/`submit`, `reset`, `focus` (with `id`), `scroll` (with `id`), `move` (focus and scroll with `id`), `focus-next`, `focus-previous`, `choice-next` (with `id`), and `choice-previous` (with `id`). Plain-letter bindings are ignored while typing in a text control unless `while-typing` is enabled.
+Actions are `quit`/`exit`/`cancel`, `return`/`save`/`submit`, `reset` (optionally with `id`), `focus` (with `id`), `scroll` (with `id`), `move` (focus and scroll with `id`), `navigate` (with `id`; focuses the target when focusable and scrolls it into view), `focus-next`, `focus-previous`, `choice-next` (with `id`), and `choice-previous` (with `id`). Plain-letter bindings are ignored while typing in a text control unless `while-typing` is enabled.
 
 ```xml
 <hotkeys>
@@ -82,11 +86,12 @@ Actions are `quit`/`exit`/`cancel`, `return`/`save`/`submit`, `reset`, `focus` (
 
 These elements display text, spacing, images, or progress without accepting input. Style options include `fg`, `bg`, `bold`, `italic`, `underlined`, and `dim`. `image` also accepts `path`, `width`, `height`, `fit`, `align`, `valign`, and `alt`; `progress` accepts numeric `value` and `max`.
 
-Labels, choice options, buttons, headers, and table cells also support inline `<color ...>text</color>` markup: `fg`/`color`, `bg`/`background`, `bold`/`b`, `italic`/`i`, `underline`/`u`, `dim`, and `highlight`/`reverse` (a boolean for reversed video, or a colour for background highlight). Focused or selected rows strip markup so the focus highlight stays readable, and filtering ignores markup tags. Escape literal markup with `\<color` and `\</color>`; malformed or unmatched tags stay literal.
+Labels, choice options, buttons, headers, and table cells also support inline `<color ...>text</color>` markup in their decoded text: `fg`/`color`, `bg`/`background`, `bold`/`b`, `italic`/`i`, `underline`/`u`, `dim`, and `highlight`/`reverse` (a boolean for reversed video, or a colour for background highlight). Because `.ratml` is XML, escape the markup angle brackets as XML entities in `.ratml` source (JSON strings use the literal tags directly). Focused or selected rows strip markup so the focus highlight stays readable, and filtering ignores markup tags. Escape literal markup with `\<color` and `\</color>` (in `.ratml` source, `\&lt;color` and `\&lt;/color&gt;`); malformed or unmatched tags stay literal.
 
 ```xml
 <label bold="true" fg="#89b4fa">connected</label>
-<label><color fg="#6aa84f" bold>r</color> <color bg="#252825">run</color></label>
+<label>&lt;color fg="#6aa84f" bold&gt;r&lt;/color&gt;
+    &lt;color bg="#252825"&gt;run&lt;/color&gt;</label>
 <progress label="copy" value="45" max="100"/>
 ```
 
@@ -165,7 +170,7 @@ Options include `id`, `label`, `headers`, `interactive`, `selected`, `default`, 
 
 ### `<buttons>` and `<button>`: actions
 
-Buttons accept `id`, `action`, `kind`, `dropdown-on`, and an optional `<menu>` containing `<item>` elements. Actions are `submit`, `cancel`, `reset`, `reset:id`, `reset_box:id`, `focus:id`, `scroll:id`, `move:id`, `focus-next`, `focus-previous`, `submit:id`, `toggle:id`, `choice-next:id`, and `choice-previous:id`. `return`/`save` alias `submit`, and `quit`/`exit` alias `cancel`.
+Buttons accept `id`, `action`, `kind`, `dropdown-on`, `label-style`, and an optional `<menu>` containing `<item>` elements. Actions are `submit`, `cancel`, `reset`, `reset:<id>`, `reset_box:<id>`, `focus:<id>`, `scroll:<id>`, `move:<id>`, `navigate:<id>`, `focus-next`, `focus-previous`, `submit:<id>`, `toggle:<id>`, `choice-next:<id>`, and `choice-previous:<id>`. `return`/`save` alias `submit`, and `quit`/`exit` alias `cancel`. `navigate:<id>` scrolls a control, box/layout, graph, code block, progress element, table, or button into view, focusing controls and buttons when possible; navigating to a scroll container's id resets that container's scroll offset to the top.
 
 ```xml
 <buttons>
@@ -214,7 +219,7 @@ JSON uses the same element model as `.ratml`. Each child has a `type`; nested el
 
 ## keyboard and pointer
 
-Tab and Shift+Tab move focus. Arrow keys change choices and values. Space toggles boolean controls. Enter activates the focused control or button. Esc closes an open menu, dropdown, or date popup, then cancels. Page Up and Page Down scroll long dialogs and boundless layouts. Mouse clicks focus and activate controls; wheel scrolling works in scrollable containers and code views.
+Tab and Shift+Tab move focus. Arrow keys change choices and values. Space toggles boolean controls. Enter activates the focused control or button. Esc closes an open menu, dropdown, or date popup, then cancels. Page Up and Page Down scroll the local scroll container containing the focused control or button, falling back to the global dialog viewport. Mouse clicks focus and activate controls; wheel scrolling over a scrollable layout or box moves only that container, leaving others fixed. `navigate:<id>` actions bring other elements into view and focus them when focusable. `ratl --schema` opens the full two-pane API reference (left table of contents and searchable symbol index, right documentation) built from the same `.ratml` format.
 
 ## development
 

@@ -164,11 +164,11 @@ fn dialog_base_dir(path: &Path) -> Option<PathBuf> {
 
 fn load_schema_reference() -> Result<String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("reference.ratml"));
-            candidates.push(dir.join("../share/ratl/reference.ratml"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("reference.ratml"));
+        candidates.push(dir.join("../share/ratl/reference.ratml"));
     }
     if let Some(home) = std::env::var_os("HOME") {
         candidates.push(PathBuf::from(home).join(".local/share/ratl/reference.ratml"));

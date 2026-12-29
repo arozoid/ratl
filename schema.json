@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/arozoid/ratl/schema.json",
   "title": "ratl dialog",
-  "description": "A declarative terminal dialog rendered by ratl.",
+  "description": "A declarative terminal dialog rendered by ratl. JSON dialog documents share the element model used by .ratml, with a `type` discriminator on every child.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -14,6 +14,7 @@
     },
     "title": {
       "type": "string",
+      "description": "Dialog title shown in the outer card.",
       "default": "ratl"
     },
     "theme": {
@@ -24,28 +25,30 @@
     },
     "hotkeys": {
       "type": "array",
-      "description": "Global keyboard shortcuts resolved before control input.",
       "items": {
         "$ref": "#/$defs/hotkey"
-      }
+      },
+      "description": "Global keyboard shortcuts resolved before control input.",
+      "default": []
     },
     "border": {
       "$ref": "#/$defs/border",
       "default": "rounded",
-      "description": "Border of the centered dialog card; none removes the bounding box."
+      "description": "Border of the centered dialog card; `none` removes the bounding box and draws an unframed card. Top-level layouts bypass the card entirely."
     },
     "initial_focus": {
       "type": "string",
-      "description": "ID of the control or button focused when the dialog opens."
+      "description": "Id of the control or button focused when the dialog opens."
     },
     "search_shortcut": {
       "type": "string",
+      "description": "Single-character shortcut focusing the active searchable box or select.",
       "minLength": 1,
-      "maxLength": 1,
-      "description": "Character shortcut to focus the active searchable box."
+      "maxLength": 1
     },
     "width": {
-      "$ref": "#/$defs/dimension"
+      "$ref": "#/$defs/dimension",
+      "description": "Centered card width; defaults to 80% of the terminal width."
     },
     "min_width": {
       "type": "integer",
@@ -61,23 +64,24 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 20,
-      "default": 1
+      "default": 1,
+      "description": "Padding inside the dialog card."
     },
     "fullscreen": {
       "type": "boolean",
       "default": false,
-      "description": "Fill the terminal and draw no outer dialog frame."
+      "description": "Fill the entire terminal instead of drawing a centered card."
     },
     "enter_submits": {
       "type": "boolean",
       "default": true,
-      "description": "Allow Enter to submit the dialog or activate its focused button."
+      "description": "Allow Enter to submit the dialog or activate the focused button."
     },
     "gap": {
       "type": "integer",
       "minimum": 0,
       "default": 0,
-      "description": "Vertical gap between dialog children."
+      "description": "Vertical gap between top-level children."
     },
     "buttons_align": {
       "type": "string",
@@ -86,28 +90,32 @@
         "center",
         "right"
       ],
-      "default": "right",
-      "description": "Horizontal alignment of dialog buttons."
+      "description": "Horizontal alignment of footer buttons.",
+      "default": "right"
     },
     "children": {
       "type": "array",
-      "minItems": 1,
       "items": {
         "$ref": "#/$defs/element"
-      }
+      },
+      "description": "Top-level elements. Must contain at least one element.",
+      "minItems": 1
     },
     "buttons": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/button"
       },
+      "description": "Footer buttons. Defaults to OK (primary submit) and Cancel; supplying [] yields no footer buttons.",
       "default": [
         {
+          "id": "ok",
           "label": "OK",
           "action": "submit",
           "kind": "primary"
         },
         {
+          "id": "cancel",
           "label": "Cancel",
           "action": "cancel"
         }
@@ -116,15 +124,16 @@
   },
   "$defs": {
     "color": {
-      "description": "A ratatui colour. Names, hex strings, ANSI indexes, or RGB triples are accepted.",
       "anyOf": [
         {
-          "type": "string"
+          "type": "string",
+          "description": "Named color, #RGB/#RRGGBB hex string, or rgb(r,g,b)."
         },
         {
           "type": "integer",
           "minimum": 0,
-          "maximum": 255
+          "maximum": 255,
+          "description": "ANSI 256-color index."
         },
         {
           "type": "array",
@@ -134,19 +143,27 @@
             "maximum": 255
           },
           "minItems": 3,
-          "maxItems": 3
+          "maxItems": 3,
+          "description": "RGB components."
         }
-      ]
+      ],
+      "description": "A terminal color: a name such as cyan/dark_gray/reset, a 3 or 6 digit hex string, an ANSI index 0-255, an rgb(...) string, or an [r,g,b] array."
     },
     "style": {
       "type": "object",
+      "description": "Per-element style overrides on top of the dialog theme. Unspecified values inherit. In `.ratml`, `bg` may be written as `background` except on layout/box/fieldset which have a dedicated background field.",
       "additionalProperties": false,
       "properties": {
         "fg": {
           "$ref": "#/$defs/color"
         },
         "bg": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "description": "Background color. `.ratml` also accepts `background` as an alias; layouts, boxes, and fieldsets use their own `background` attribute instead."
+        },
+        "background": {
+          "$ref": "#/$defs/color",
+          "description": "Alias for `bg` in JSON style objects."
         },
         "bold": {
           "type": "boolean"
@@ -160,56 +177,84 @@
         "dim": {
           "type": "boolean"
         }
+      },
+      "not": {
+        "required": [
+          "bg",
+          "background"
+        ],
+        "description": "Do not supply both `bg` and its alias `background`."
       }
     },
     "theme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "foreground": {
-          "$ref": "#/$defs/color"
+      "description": "Theme preset name or an object selecting a preset and overriding individual colors. Presets: forest (default), dark/slate, catppuccin/mocha, nord, light, mono/high_contrast. Names are case-insensitive and spaces/hyphens normalize to underscores.",
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "Theme preset: forest (default), dark/slate, catppuccin/mocha, nord, light, mono/high_contrast. Case-insensitive; spaces and hyphens normalize to underscores.",
+          "pattern": "^\\s*(?:[fF][oO][rR][eE][sS][tT]|[dD][aA][rR][kK]|[sS][lL][aA][tT][eE]|[cC][aA][tT][pP][pP][uU][cC][cC][iI][nN]|[mM][oO][cC][hH][aA]|[nN][oO][rR][dD]|[lL][iI][gG][hH][tT]|[mM][oO][nN][oO]|[hH][iI][gG][hH][ _-][cC][oO][nN][tT][rR][aA][sS][tT])\\s*$"
         },
-        "background": {
-          "$ref": "#/$defs/color"
-        },
-        "label": {
-          "$ref": "#/$defs/color"
-        },
-        "muted": {
-          "$ref": "#/$defs/color"
-        },
-        "border": {
-          "$ref": "#/$defs/color"
-        },
-        "title": {
-          "$ref": "#/$defs/color"
-        },
-        "accent": {
-          "$ref": "#/$defs/color"
-        },
-        "focus_foreground": {
-          "$ref": "#/$defs/color"
-        },
-        "focus_background": {
-          "$ref": "#/$defs/color"
-        },
-        "input_foreground": {
-          "$ref": "#/$defs/color"
-        },
-        "input_background": {
-          "$ref": "#/$defs/color"
-        },
-        "danger": {
-          "$ref": "#/$defs/color"
-        },
-        "error": {
-          "$ref": "#/$defs/color"
+        {
+          "type": "object",
+          "description": "Theme colors with optional preset base. Unknown keys are ignored, matching the runtime theme parser.",
+          "additionalProperties": true,
+          "properties": {
+            "preset": {
+              "type": "string",
+              "description": "Start from this named preset before applying overrides.",
+              "pattern": "^\\s*(?:[fF][oO][rR][eE][sS][tT]|[dD][aA][rR][kK]|[sS][lL][aA][tT][eE]|[cC][aA][tT][pP][pP][uU][cC][cC][iI][nN]|[mM][oO][cC][hH][aA]|[nN][oO][rR][dD]|[lL][iI][gG][hH][tT]|[mM][oO][nN][oO]|[hH][iI][gG][hH][ _-][cC][oO][nN][tT][rR][aA][sS][tT])\\s*$"
+            },
+            "name": {
+              "type": "string",
+              "description": "Alias for preset; `preset` wins if both are supplied.",
+              "pattern": "^\\s*(?:[fF][oO][rR][eE][sS][tT]|[dD][aA][rR][kK]|[sS][lL][aA][tT][eE]|[cC][aA][tT][pP][pP][uU][cC][cC][iI][nN]|[mM][oO][cC][hH][aA]|[nN][oO][rR][dD]|[lL][iI][gG][hH][tT]|[mM][oO][nN][oO]|[hH][iI][gG][hH][ _-][cC][oO][nN][tT][rR][aA][sS][tT])\\s*$"
+            },
+            "foreground": {
+              "$ref": "#/$defs/color"
+            },
+            "background": {
+              "$ref": "#/$defs/color"
+            },
+            "label": {
+              "$ref": "#/$defs/color"
+            },
+            "muted": {
+              "$ref": "#/$defs/color"
+            },
+            "border": {
+              "$ref": "#/$defs/color"
+            },
+            "title": {
+              "$ref": "#/$defs/color"
+            },
+            "accent": {
+              "$ref": "#/$defs/color"
+            },
+            "focus_foreground": {
+              "$ref": "#/$defs/color"
+            },
+            "focus_background": {
+              "$ref": "#/$defs/color"
+            },
+            "input_foreground": {
+              "$ref": "#/$defs/color"
+            },
+            "input_background": {
+              "$ref": "#/$defs/color"
+            },
+            "danger": {
+              "$ref": "#/$defs/color"
+            },
+            "error": {
+              "$ref": "#/$defs/color"
+            }
+          }
         }
-      }
+      ]
     },
     "symbols": {
       "type": "object",
-      "description": "Text markers used by Ratl controls. Override these to match a terminal font or visual theme.",
+      "description": "Text markers used by controls. Any omitted marker keeps its default.",
       "additionalProperties": false,
       "properties": {
         "checkbox_checked": {
@@ -250,11 +295,11 @@
         },
         "slider_filled": {
           "type": "string",
-          "default": "\u2588"
+          "default": "█"
         },
         "slider_empty": {
           "type": "string",
-          "default": "\u2591"
+          "default": "░"
         },
         "button_left": {
           "type": "string",
@@ -266,23 +311,37 @@
         },
         "scroll_up": {
           "type": "string",
-          "default": "\u2191"
+          "default": "↑"
         },
         "scroll_down": {
           "type": "string",
-          "default": "\u2193"
+          "default": "↓"
         },
         "text_cursor": {
           "type": "string",
-          "default": "\u258f"
+          "default": "▏"
         },
         "separator": {
           "type": "string",
-          "default": "\u2500"
+          "default": "─"
         }
       }
     },
     "dimension": {
+      "description": "A size in terminal cells (integer or numeric string) or a percentage string from 1% to 100%. Percentages resolve to floor(total * percent / 100).",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*(?:[0-9]+|(?:0*[1-9][0-9]?|0*100)\\s*%)\\s*$"
+        }
+      ]
+    },
+    "positive_dimension": {
+      "description": "Like `dimension`, but zero cells is rejected by validation (used for layout/box/image width and layout height).",
       "anyOf": [
         {
           "type": "integer",
@@ -290,7 +349,7 @@
         },
         {
           "type": "string",
-          "pattern": "^[0-9]+%?$"
+          "pattern": "^\\s*(?:0*[1-9][0-9]*|(?:0*[1-9][0-9]?|0*100)\\s*%)\\s*$"
         }
       ]
     },
@@ -299,7 +358,9 @@
       "enum": [
         "column",
         "row"
-      ]
+      ],
+      "description": "Primary layout direction.",
+      "default": "column"
     },
     "alignment": {
       "type": "string",
@@ -307,7 +368,32 @@
         "left",
         "center",
         "right"
-      ]
+      ],
+      "description": "Horizontal alignment.",
+      "default": "left"
+    },
+    "justify": {
+      "type": "string",
+      "enum": [
+        "start",
+        "center",
+        "end",
+        "space_between",
+        "space_around"
+      ],
+      "description": "Main-axis distribution.",
+      "default": "start"
+    },
+    "cross_align": {
+      "type": "string",
+      "enum": [
+        "stretch",
+        "start",
+        "center",
+        "end"
+      ],
+      "description": "Cross-axis alignment.",
+      "default": "stretch"
     },
     "vertical_alignment": {
       "type": "string",
@@ -315,7 +401,18 @@
         "top",
         "center",
         "bottom"
-      ]
+      ],
+      "description": "Vertical placement.",
+      "default": "center"
+    },
+    "footer_position": {
+      "type": "string",
+      "enum": [
+        "top",
+        "bottom"
+      ],
+      "description": "Pinned edge.",
+      "default": "bottom"
     },
     "image_fit": {
       "type": "string",
@@ -323,7 +420,19 @@
         "contain",
         "cover",
         "stretch"
-      ]
+      ],
+      "description": "How an image fits its box.",
+      "default": "contain"
+    },
+    "search_mode": {
+      "type": "string",
+      "enum": [
+        "none",
+        "fuzzy",
+        "contains"
+      ],
+      "description": "Search matching mode.",
+      "default": "none"
     },
     "border": {
       "type": "string",
@@ -355,16 +464,175 @@
         "heavy_triple_dashed",
         "heavy_quadruple",
         "heavy_quadruple_dashed"
+      ],
+      "description": "Border glyph style and legacy side shortcut. `rounded`/`curved` (default), `plain`/`square`, `double`, `thick`, `left` (left side only), `none` (no sides), plus dashed/multi-dash styles. On layouts/boxes `borders` overrides the sides and `border_style` overrides the glyphs.",
+      "default": "rounded"
+    },
+    "table_borders": {
+      "type": "string",
+      "enum": [
+        "none",
+        "all",
+        "horizontal",
+        "vertical",
+        "top",
+        "right",
+        "bottom",
+        "left"
+      ],
+      "description": "Which border sides to draw.",
+      "default": "none"
+    },
+    "overflow": {
+      "type": "string",
+      "enum": [
+        "visible",
+        "clip",
+        "scroll"
+      ],
+      "description": "Overflow behavior. `scroll` requires a non-empty id and creates a locally scrollable container.",
+      "default": "visible"
+    },
+    "visibility": {
+      "type": "string",
+      "enum": [
+        "visible",
+        "hidden",
+        "collapsed"
+      ],
+      "description": "Container visibility. `hidden` reserves space, `collapsed` removes the element and its space.",
+      "default": "visible"
+    },
+    "radio_activation": {
+      "type": "string",
+      "enum": [
+        "enter",
+        "change",
+        "immediate"
+      ],
+      "description": "When a radio selection activates: on Enter, when moving to another option, or immediately.",
+      "default": "enter"
+    },
+    "option_navigation": {
+      "type": "string",
+      "enum": [
+        "focus",
+        "options",
+        "options_then_focus"
+      ],
+      "description": "How arrow keys move between options and the group.",
+      "default": "options_then_focus"
+    },
+    "spacing": {
+      "description": "Spacing in cells: a single integer for all sides or a per-side object. Defaults to 0.",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "$ref": "#/$defs/spacing_sides"
+        }
       ]
     },
+    "spacing_sides": {
+      "type": "object",
+      "description": "Per-side spacing in cells.",
+      "additionalProperties": false,
+      "properties": {
+        "top": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "right": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "bottom": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "left": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "shape_layout": {
+      "type": "string",
+      "enum": [
+        "flow",
+        "absolute"
+      ],
+      "description": "Shape diagram layout: proportional flow blocks or normalized absolute rectangles.",
+      "default": "flow"
+    },
+    "graph_direction": {
+      "type": "string",
+      "enum": [
+        "vertical",
+        "horizontal"
+      ],
+      "description": "Bar chart orientation.",
+      "default": "vertical"
+    },
+    "text_kind": {
+      "type": "string",
+      "enum": [
+        "text",
+        "password",
+        "textarea",
+        "file",
+        "date",
+        "time",
+        "color"
+      ],
+      "description": "Text input kind.",
+      "default": "text"
+    },
+    "button_kind": {
+      "type": "string",
+      "enum": [
+        "normal",
+        "primary",
+        "danger"
+      ],
+      "description": "Visual button style.",
+      "default": "normal"
+    },
+    "dropdown_trigger": {
+      "type": "string",
+      "enum": [
+        "left",
+        "right",
+        "both"
+      ],
+      "description": "Mouse button that opens a button dropdown menu.",
+      "default": "right"
+    },
+    "menu_item_action": {
+      "type": "string",
+      "enum": [
+        "submit",
+        "cancel"
+      ],
+      "description": "Outcome action of a dropdown menu item.",
+      "default": "submit"
+    },
     "choice_option": {
+      "description": "A choice option as a plain string, or an object with a display label and optional returned value. The object form ignores unknown keys at runtime.",
       "anyOf": [
         {
           "type": "string"
         },
         {
           "type": "object",
-          "additionalProperties": false,
+          "description": "Labeled option with optional distinct value.",
+          "additionalProperties": true,
           "required": [
             "label"
           ],
@@ -379,24 +647,74 @@
         }
       ]
     },
-    "button": {
+    "action": {
+      "description": "Button or hotkey action. String forms: submit/return/save, cancel/quit/exit, reset, focus-next, focus-previous, reset:<id>, reset_box:<id>, focus:<id>, scroll:<id>, move:<id>, navigate:<id>, submit:<id>, toggle:<id>, choice-next:<id>, choice-previous:<id>. Object form accepts action/reset/reset_box/focus/navigate, with reset, reset_box, focus, navigate checked in that order before action; unknown keys are ignored and an empty object defaults to submit.",
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        {
+          "type": "object",
+          "description": "Detailed action object.",
+          "additionalProperties": true,
+          "properties": {
+            "action": {
+              "type": "string",
+              "description": "Base action name or prefixed action string.",
+              "pattern": "\\S"
+            },
+            "reset": {
+              "type": "string",
+              "description": "Shorthand for reset:<id>.",
+              "pattern": "\\S"
+            },
+            "reset_box": {
+              "type": "string",
+              "description": "Shorthand for reset_box:<id>.",
+              "pattern": "\\S"
+            },
+            "focus": {
+              "type": "string",
+              "description": "Shorthand for focus:<id>.",
+              "pattern": "\\S"
+            },
+            "navigate": {
+              "type": "string",
+              "description": "Shorthand for navigate:<id>.",
+              "pattern": "\\S"
+            }
+          }
+        }
+      ]
+    },
+    "menu_item": {
       "type": "object",
+      "description": "One item in a button dropdown menu.",
       "additionalProperties": false,
       "required": [
         "label"
       ],
       "properties": {
-        "id": {
-          "type": "string"
-        },
         "label": {
           "type": "string",
-          "minLength": 1
+          "description": "Display label for the menu item; must not be blank.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "value": {
+          "type": "string",
+          "description": "Value reported as the button's menu item; defaults to the label."
         },
         "action": {
           "type": "string",
-          "default": "submit",
-          "description": "submit/return/save, cancel/quit/exit, reset, reset:id, reset_box:id, focus:id, scroll:id, move:id, focus-next, focus-previous, submit:id, toggle:id, choice-next:id, choice-previous:id"
+          "enum": [
+            "submit",
+            "cancel"
+          ],
+          "description": "Outcome action of a dropdown menu item.",
+          "default": "submit"
         },
         "kind": {
           "type": "string",
@@ -405,12 +723,275 @@
             "primary",
             "danger"
           ],
+          "description": "Visual button style.",
           "default": "normal"
+        }
+      }
+    },
+    "button": {
+      "type": "object",
+      "description": "A clickable button in <buttons>, a <layout>/<footer> inline button list, or JSON dialog.buttons.",
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable id used by focus/navigate/reset and reported as button_id. Defaults to the label for lookup.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "label": {
+          "type": "string",
+          "description": "Button label; may contain inline <color> markup. Must not be blank.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "action": {
+          "description": "Button or hotkey action. String forms: submit/return/save, cancel/quit/exit, reset, focus-next, focus-previous, reset:<id>, reset_box:<id>, focus:<id>, scroll:<id>, move:<id>, navigate:<id>, submit:<id>, toggle:<id>, choice-next:<id>, choice-previous:<id>. Object form accepts action/reset/reset_box/focus/navigate, with reset, reset_box, focus, navigate checked in that order before action; unknown keys are ignored and an empty object defaults to submit.",
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "description": "Detailed action object.",
+              "additionalProperties": true,
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "description": "Base action name or prefixed action string."
+                },
+                "reset": {
+                  "type": "string",
+                  "description": "Shorthand for reset:<id>."
+                },
+                "reset_box": {
+                  "type": "string",
+                  "description": "Shorthand for reset_box:<id>."
+                },
+                "focus": {
+                  "type": "string",
+                  "description": "Shorthand for focus:<id>."
+                },
+                "navigate": {
+                  "type": "string",
+                  "description": "Shorthand for navigate:<id>."
+                }
+              }
+            }
+          ],
+          "default": "submit"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "primary",
+            "danger"
+          ],
+          "description": "Visual button style.",
+          "default": "normal"
+        },
+        "menu": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/menu_item"
+          },
+          "description": "Optional dropdown menu items.",
+          "default": []
+        },
+        "dropdown_on": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "both"
+          ],
+          "description": "Mouse button that opens a button dropdown menu.",
+          "default": "right"
+        },
+        "label_style": {
+          "$ref": "#/$defs/style"
+        }
+      }
+    },
+    "hotkey": {
+      "type": "object",
+      "description": "Global keyboard shortcut resolved before control input.",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "action"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Key combination such as ctrl+s, ctrl+r, esc, enter, tab, shift+tab, f1..f12, up/down/left/right, pageup/pagedown, home/end, or a single character. Modifiers: ctrl/control, alt, shift, super/cmd/meta."
+        },
+        "action": {
+          "type": "string",
+          "description": "Hotkey action keyword: quit/exit/cancel, return/save/submit, reset, focus, scroll, move, navigate, choice-next, choice-previous, or a button action string such as toggle:<id> or submit:<id>."
+        },
+        "id": {
+          "type": "string",
+          "description": "Target id for element-targeted actions (reset, focus, scroll, move, navigate, choice-next, choice-previous)."
+        },
+        "while_typing": {
+          "type": "boolean",
+          "description": "Allow a plain-character hotkey to fire while a text control is focused; default false ignores plain letters while typing.",
+          "default": false
+        }
+      }
+    },
+    "shape_item": {
+      "type": "object",
+      "description": "One rectangle in a shape_graph.",
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number",
+          "description": "Relative weight in flow layout, or normalized width fallback in absolute layout.",
+          "exclusiveMinimum": 0,
+          "default": 1.0
+        },
+        "x": {
+          "type": "number",
+          "description": "Normalized X coordinate; must be within 0.0..=1.0 when the graph uses layout='absolute'."
+        },
+        "y": {
+          "type": "number",
+          "description": "Normalized Y coordinate; must be within 0.0..=1.0 when the graph uses layout='absolute'."
+        },
+        "width": {
+          "type": "number",
+          "description": "Normalized width; must be within 0.0..=1.0 when the graph uses layout='absolute'."
+        },
+        "height": {
+          "type": "number",
+          "description": "Normalized height; must be within 0.0..=1.0 when the graph uses layout='absolute'."
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "text_color": {
+          "$ref": "#/$defs/color"
+        },
+        "value": {
+          "type": "string",
+          "description": "Value reported as __graph:<graph-id>:<value> when clicked; defaults to the label."
+        }
+      }
+    },
+    "shape_item_absolute": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/shape_item"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "width": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "height": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        }
+      ],
+      "description": "A shape item with normalized coordinate bounds checked for absolute layout."
+    },
+    "bar_datum": {
+      "type": "object",
+      "description": "One bar in a bar_graph.",
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "line_series": {
+      "type": "object",
+      "description": "One line series in a line_graph.",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "Y-values sampled left to right.",
+          "default": []
+        }
+      }
+    },
+    "table_row": {
+      "type": "object",
+      "description": "One row in a table.",
+      "additionalProperties": false,
+      "required": [
+        "cells"
+      ],
+      "properties": {
+        "cells": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Cell texts; count must equal the number of headers.",
+          "minItems": 1
+        },
+        "value": {
+          "type": "string",
+          "description": "Optional value returned when this row is selected; defaults to cells joined by ' | '."
         }
       }
     },
     "label": {
       "type": "object",
+      "description": "Static wrapped text.",
       "additionalProperties": false,
       "required": [
         "type",
@@ -421,18 +1002,27 @@
           "const": "label"
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "description": "Static text; may contain inline <color> markup."
         },
         "style": {
           "$ref": "#/$defs/style"
         },
         "align": {
-          "$ref": "#/$defs/alignment"
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ],
+          "description": "Horizontal alignment.",
+          "default": "left"
         }
       }
     },
     "separator": {
       "type": "object",
+      "description": "Horizontal separator line using symbols.separator.",
       "additionalProperties": false,
       "required": [
         "type"
@@ -448,6 +1038,7 @@
     },
     "spacer": {
       "type": "object",
+      "description": "Blank space that can also flex to fill available room.",
       "additionalProperties": false,
       "required": [
         "type"
@@ -460,11 +1051,21 @@
           "type": "integer",
           "minimum": 0,
           "default": 1
+        },
+        "width": {
+          "$ref": "#/$defs/dimension"
+        },
+        "flex": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Relative share of spare space in a column or row."
         }
       }
     },
     "image": {
       "type": "object",
+      "description": "Terminal image rendered with half-block cells (png/jpeg/gif/webp/bmp/tiff).",
       "additionalProperties": false,
       "required": [
         "type",
@@ -476,7 +1077,9 @@
         },
         "path": {
           "type": "string",
-          "minLength": 1
+          "description": "Image file path; relative paths resolve against the dialog file directory.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "height": {
           "type": "integer",
@@ -484,27 +1087,391 @@
           "default": 12
         },
         "width": {
-          "$ref": "#/$defs/dimension"
+          "$ref": "#/$defs/positive_dimension"
         },
         "fit": {
-          "$ref": "#/$defs/image_fit"
+          "type": "string",
+          "enum": [
+            "contain",
+            "cover",
+            "stretch"
+          ],
+          "description": "How an image fits its box.",
+          "default": "contain"
         },
         "align": {
-          "$ref": "#/$defs/alignment"
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ],
+          "description": "Horizontal alignment.",
+          "default": "center"
         },
         "valign": {
-          "$ref": "#/$defs/vertical_alignment"
+          "type": "string",
+          "enum": [
+            "top",
+            "center",
+            "bottom"
+          ],
+          "description": "Vertical placement.",
+          "default": "center"
         },
         "alt": {
-          "type": "string"
+          "type": "string",
+          "description": "Text shown when the image cannot be loaded."
         },
         "style": {
           "$ref": "#/$defs/style"
         }
       }
     },
+    "layout": {
+      "type": "object",
+      "description": "Boundless positioned panel drawn directly on the terminal canvas. Top-level layouts replace the centered dialog card; multiple layouts can share the canvas.",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "layout"
+        },
+        "id": {
+          "type": "string",
+          "description": "Element id; required for overflow='scroll' and used by actions/anchors."
+        },
+        "title": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "column",
+            "row"
+          ],
+          "description": "Primary layout direction.",
+          "default": "column"
+        },
+        "border": {
+          "type": "string",
+          "enum": [
+            "none",
+            "plain",
+            "square",
+            "rounded",
+            "curved",
+            "double",
+            "thick",
+            "left",
+            "dashed",
+            "square_dashed",
+            "double_dashed",
+            "light_double_dashed",
+            "curved_dashed",
+            "rounded_dashed",
+            "dashed_curved",
+            "triple",
+            "triple_dashed",
+            "light_triple_dashed",
+            "quadruple",
+            "quadruple_dashed",
+            "light_quadruple_dashed",
+            "heavy_dashed",
+            "heavy_double_dashed",
+            "heavy_triple",
+            "heavy_triple_dashed",
+            "heavy_quadruple",
+            "heavy_quadruple_dashed"
+          ],
+          "description": "Border glyph style and legacy side shortcut. `rounded`/`curved` (default), `plain`/`square`, `double`, `thick`, `left` (left side only), `none` (no sides), plus dashed/multi-dash styles. On layouts/boxes `borders` overrides the sides and `border_style` overrides the glyphs.",
+          "default": "rounded"
+        },
+        "borders": {
+          "type": "string",
+          "enum": [
+            "none",
+            "all",
+            "horizontal",
+            "vertical",
+            "top",
+            "right",
+            "bottom",
+            "left"
+          ],
+          "description": "Explicit border sides; overrides side shortcuts in border. Omit to derive sides from border.",
+          "default": "none"
+        },
+        "border_style": {
+          "type": "string",
+          "enum": [
+            "none",
+            "plain",
+            "square",
+            "rounded",
+            "curved",
+            "double",
+            "thick",
+            "left",
+            "dashed",
+            "square_dashed",
+            "double_dashed",
+            "light_double_dashed",
+            "curved_dashed",
+            "rounded_dashed",
+            "dashed_curved",
+            "triple",
+            "triple_dashed",
+            "light_triple_dashed",
+            "quadruple",
+            "quadruple_dashed",
+            "light_quadruple_dashed",
+            "heavy_dashed",
+            "heavy_double_dashed",
+            "heavy_triple",
+            "heavy_triple_dashed",
+            "heavy_quadruple",
+            "heavy_quadruple_dashed"
+          ],
+          "description": "Border glyph style independent of border sides.",
+          "default": "rounded"
+        },
+        "border_color": {
+          "$ref": "#/$defs/color",
+          "description": "Border foreground color; alias border_fg in JSON and .ratml."
+        },
+        "border_fg": {
+          "$ref": "#/$defs/color",
+          "description": "Alias for `border_color`."
+        },
+        "x": {
+          "$ref": "#/$defs/dimension",
+          "description": "Canvas X offset."
+        },
+        "y": {
+          "$ref": "#/$defs/dimension",
+          "description": "Canvas Y offset."
+        },
+        "width": {
+          "$ref": "#/$defs/positive_dimension"
+        },
+        "height": {
+          "$ref": "#/$defs/positive_dimension"
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ],
+          "description": "Horizontal alignment.",
+          "default": "left"
+        },
+        "justify": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "space_between",
+            "space_around"
+          ],
+          "description": "Main-axis distribution.",
+          "default": "start"
+        },
+        "cross_align": {
+          "type": "string",
+          "enum": [
+            "stretch",
+            "start",
+            "center",
+            "end"
+          ],
+          "description": "Cross-axis alignment.",
+          "default": "stretch"
+        },
+        "padding": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 0
+        },
+        "gap": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "overflow": {
+          "type": "string",
+          "enum": [
+            "visible",
+            "clip",
+            "scroll"
+          ],
+          "description": "Overflow behavior. `scroll` requires a non-empty id and creates a locally scrollable container.",
+          "default": "visible"
+        },
+        "buttons_direction": {
+          "type": "string",
+          "enum": [
+            "column",
+            "row"
+          ],
+          "description": "Arrange inline layout buttons in a row or column.",
+          "default": "row"
+        },
+        "background": {
+          "$ref": "#/$defs/color",
+          "description": "Panel fill color; overrides style.bg when set."
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "default": {
+          "description": "Initial/reset default value for this control; type depends on the control (string, bool, number, or index)."
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "visible_when": {
+          "type": "string",
+          "description": "Condition controlling visibility; see conditions syntax."
+        },
+        "enabled_when": {
+          "type": "string",
+          "description": "Condition controlling enabled state."
+        },
+        "required_when": {
+          "type": "string",
+          "description": "Condition making the control required."
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/button"
+          },
+          "description": "Inline buttons hoisted into dialog focus and actions.",
+          "default": []
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/element"
+          },
+          "default": []
+        }
+      },
+      "not": {
+        "required": [
+          "border_color",
+          "border_fg"
+        ],
+        "description": "Do not supply both border_color and its alias border_fg."
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "overflow": {
+                "const": "scroll"
+              }
+            },
+            "required": [
+              "overflow"
+            ]
+          },
+          "then": {
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "footer": {
+      "type": "object",
+      "description": "A row or block pinned to the top or bottom terminal edge, outside the dialog card when top-level.",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "footer"
+        },
+        "position": {
+          "type": "string",
+          "enum": [
+            "top",
+            "bottom"
+          ],
+          "description": "Pinned edge.",
+          "default": "bottom"
+        },
+        "alignment": {
+          "type": "string",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ],
+          "description": "Horizontal alignment.",
+          "default": "left"
+        },
+        "separator": {
+          "type": "boolean",
+          "default": false
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/button"
+          },
+          "description": "Inline buttons rendered on the pinned edge.",
+          "default": []
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/element"
+          },
+          "default": []
+        }
+      }
+    },
     "box": {
       "type": "object",
+      "description": "Grouping and layout container (also written <fieldset> in .ratml). Supports search, scrolling, visibility, and flex sizing.",
       "additionalProperties": false,
       "required": [
         "type"
@@ -515,7 +1482,7 @@
         },
         "id": {
           "type": "string",
-          "minLength": 1
+          "description": "Optional id; required for searchable or scrollable boxes and useful for action targets."
         },
         "title": {
           "type": "string"
@@ -527,25 +1494,120 @@
             "fuzzy",
             "contains"
           ],
-          "default": "none",
-          "description": "Adds a text field that filters child elements by their labels, IDs, titles, and choice labels."
+          "description": "Search matching mode.",
+          "default": "none"
         },
         "search_style": {
-          "$ref": "#/$defs/style",
-          "description": "Style for the search input."
+          "$ref": "#/$defs/style"
         },
         "direction": {
-          "$ref": "#/$defs/direction"
+          "type": "string",
+          "enum": [
+            "column",
+            "row"
+          ],
+          "description": "Primary layout direction.",
+          "default": "column"
         },
         "border": {
-          "$ref": "#/$defs/border"
+          "type": "string",
+          "enum": [
+            "none",
+            "plain",
+            "square",
+            "rounded",
+            "curved",
+            "double",
+            "thick",
+            "left",
+            "dashed",
+            "square_dashed",
+            "double_dashed",
+            "light_double_dashed",
+            "curved_dashed",
+            "rounded_dashed",
+            "dashed_curved",
+            "triple",
+            "triple_dashed",
+            "light_triple_dashed",
+            "quadruple",
+            "quadruple_dashed",
+            "light_quadruple_dashed",
+            "heavy_dashed",
+            "heavy_double_dashed",
+            "heavy_triple",
+            "heavy_triple_dashed",
+            "heavy_quadruple",
+            "heavy_quadruple_dashed"
+          ],
+          "description": "Border glyph style and legacy side shortcut. `rounded`/`curved` (default), `plain`/`square`, `double`, `thick`, `left` (left side only), `none` (no sides), plus dashed/multi-dash styles. On layouts/boxes `borders` overrides the sides and `border_style` overrides the glyphs.",
+          "default": "rounded"
+        },
+        "borders": {
+          "type": "string",
+          "enum": [
+            "none",
+            "all",
+            "horizontal",
+            "vertical",
+            "top",
+            "right",
+            "bottom",
+            "left"
+          ],
+          "description": "Explicit border sides; overrides side shortcuts in border.",
+          "default": "none"
+        },
+        "border_style": {
+          "type": "string",
+          "enum": [
+            "none",
+            "plain",
+            "square",
+            "rounded",
+            "curved",
+            "double",
+            "thick",
+            "left",
+            "dashed",
+            "square_dashed",
+            "double_dashed",
+            "light_double_dashed",
+            "curved_dashed",
+            "rounded_dashed",
+            "dashed_curved",
+            "triple",
+            "triple_dashed",
+            "light_triple_dashed",
+            "quadruple",
+            "quadruple_dashed",
+            "light_quadruple_dashed",
+            "heavy_dashed",
+            "heavy_double_dashed",
+            "heavy_triple",
+            "heavy_triple_dashed",
+            "heavy_quadruple",
+            "heavy_quadruple_dashed"
+          ],
+          "description": "Border glyph style independent of border sides.",
+          "default": "rounded"
+        },
+        "border_color": {
+          "$ref": "#/$defs/color",
+          "description": "Border foreground color; alias border_fg in JSON and .ratml."
+        },
+        "border_fg": {
+          "$ref": "#/$defs/color",
+          "description": "Alias for `border_color`."
         },
         "width": {
-          "type": [
-            "integer",
-            "string"
-          ],
-          "description": "Fixed width when this box is a child of a row; flexible siblings share the rest."
+          "$ref": "#/$defs/positive_dimension",
+          "description": "Fixed width when direct child of a row; otherwise natural/full width."
+        },
+        "flex": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
         },
         "padding": {
           "type": "integer",
@@ -557,19 +1619,143 @@
           "minimum": 0,
           "default": 0
         },
+        "background": {
+          "$ref": "#/$defs/color",
+          "description": "Panel fill color; overrides style.bg when set."
+        },
         "style": {
           "$ref": "#/$defs/style"
+        },
+        "default": {
+          "description": "Initial/reset default value for this control; type depends on the control (string, bool, number, or index)."
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "visible_when": {
+          "type": "string",
+          "description": "Condition controlling visibility; see conditions syntax."
+        },
+        "enabled_when": {
+          "type": "string",
+          "description": "Condition controlling enabled state."
+        },
+        "required_when": {
+          "type": "string",
+          "description": "Condition making the control required."
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "overflow": {
+          "type": "string",
+          "enum": [
+            "visible",
+            "clip",
+            "scroll"
+          ],
+          "description": "Overflow behavior. `scroll` requires a non-empty id and creates a locally scrollable container.",
+          "default": "visible"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": [
+            "visible",
+            "hidden",
+            "collapsed"
+          ],
+          "description": "Container visibility. `hidden` reserves space, `collapsed` removes the element and its space.",
+          "default": "visible"
         },
         "children": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/element"
+          },
+          "default": []
+        }
+      },
+      "not": {
+        "required": [
+          "border_color",
+          "border_fg"
+        ],
+        "description": "Do not supply both border_color and its alias border_fg."
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "overflow": {
+                "const": "scroll"
+              }
+            },
+            "required": [
+              "overflow"
+            ]
+          },
+          "then": {
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "search": {
+                "enum": [
+                  "contains",
+                  "fuzzy"
+                ]
+              }
+            },
+            "required": [
+              "search"
+            ]
+          },
+          "then": {
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            }
           }
         }
-      }
+      ]
     },
     "row": {
       "type": "object",
+      "description": "Arrange children horizontally, optionally wrapping.",
       "additionalProperties": false,
       "required": [
         "type"
@@ -583,16 +1769,45 @@
           "minimum": 0,
           "default": 0
         },
+        "justify": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "space_between",
+            "space_around"
+          ],
+          "description": "Main-axis distribution.",
+          "default": "start"
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "stretch",
+            "start",
+            "center",
+            "end"
+          ],
+          "description": "Cross-axis alignment.",
+          "default": "stretch"
+        },
+        "wrap": {
+          "type": "boolean",
+          "default": false
+        },
         "children": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/element"
-          }
+          },
+          "default": []
         }
       }
     },
     "column": {
       "type": "object",
+      "description": "Arrange children vertically.",
       "additionalProperties": false,
       "required": [
         "type"
@@ -606,16 +1821,41 @@
           "minimum": 0,
           "default": 0
         },
+        "justify": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "space_between",
+            "space_around"
+          ],
+          "description": "Main-axis distribution.",
+          "default": "start"
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "stretch",
+            "start",
+            "center",
+            "end"
+          ],
+          "description": "Cross-axis alignment.",
+          "default": "stretch"
+        },
         "children": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/element"
-          }
+          },
+          "default": []
         }
       }
     },
     "grid": {
       "type": "object",
+      "description": "Arrange children in a fixed-column grid.",
       "additionalProperties": false,
       "required": [
         "type"
@@ -639,16 +1879,184 @@
           "minimum": 0,
           "default": 0
         },
+        "row_height": {
+          "type": "integer",
+          "minimum": 0
+        },
         "children": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/element"
+          },
+          "default": []
+        }
+      }
+    },
+    "shape_graph": {
+      "type": "object",
+      "description": "Colored rectangle diagram for disk maps and similar proportional displays.",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
+      "properties": {
+        "type": {
+          "const": "shape_graph"
+        },
+        "id": {
+          "type": "string"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3
+        },
+        "layout": {
+          "type": "string",
+          "enum": [
+            "flow",
+            "absolute"
+          ],
+          "description": "Shape diagram layout: proportional flow blocks or normalized absolute rectangles.",
+          "default": "flow"
+        },
+        "legend": {
+          "type": "boolean",
+          "default": false,
+          "description": "List full labels under the diagram in two columns."
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/shape_item"
+          },
+          "minItems": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "layout": {
+                "const": "absolute"
+              }
+            },
+            "required": [
+              "layout"
+            ]
+          },
+          "then": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/$defs/shape_item_absolute"
+                }
+              }
+            }
           }
+        }
+      ]
+    },
+    "bar_graph": {
+      "type": "object",
+      "description": "Vertical or horizontal bar chart.",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "bars"
+      ],
+      "properties": {
+        "type": {
+          "const": "bar_graph"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "vertical",
+            "horizontal"
+          ],
+          "description": "Bar chart orientation.",
+          "default": "vertical"
+        },
+        "max": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "bars": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bar_datum"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "line_graph": {
+      "type": "object",
+      "description": "Braille line chart with one or more overlaid series.",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "series"
+      ],
+      "properties": {
+        "type": {
+          "const": "line_graph"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3
+        },
+        "y_min": {
+          "type": "number"
+        },
+        "y_max": {
+          "type": "number"
+        },
+        "axes": {
+          "type": "boolean",
+          "default": true
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/line_series"
+          },
+          "minItems": 1
         }
       }
     },
     "checkbox": {
       "type": "object",
+      "description": "Boolean checkbox/switch control returning a JSON boolean.",
       "additionalProperties": false,
       "required": [
         "type",
@@ -661,7 +2069,8 @@
         },
         "id": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "label": {
           "type": "string"
@@ -670,13 +2079,55 @@
           "type": "boolean",
           "default": false
         },
+        "compact": {
+          "type": "boolean",
+          "default": false,
+          "description": "Compact switch style; .ratml <switch> sets this."
+        },
         "style": {
           "$ref": "#/$defs/style"
+        },
+        "default": {
+          "description": "Initial/reset default value for this control; type depends on the control (string, bool, number, or index)."
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "visible_when": {
+          "type": "string",
+          "description": "Condition controlling visibility; see conditions syntax."
+        },
+        "enabled_when": {
+          "type": "string",
+          "description": "Condition controlling enabled state."
+        },
+        "required_when": {
+          "type": "string",
+          "description": "Condition making the control required."
         }
       }
     },
     "radio": {
       "type": "object",
+      "description": "Single-choice radio group returning the selected option's value string.",
       "additionalProperties": false,
       "required": [
         "type",
@@ -689,22 +2140,28 @@
         },
         "id": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "label": {
           "type": "string"
         },
         "options": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "$ref": "#/$defs/choice_option"
-          }
+          },
+          "minItems": 1
         },
         "selected": {
           "type": "integer",
           "minimum": 0,
           "default": 0
+        },
+        "default": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Default selected option index used by reset and initial default state."
         },
         "navigation": {
           "type": "string",
@@ -713,8 +2170,8 @@
             "options",
             "options_then_focus"
           ],
-          "default": "options_then_focus",
-          "description": "Control Up/Down behavior: move focus, wrap through options, or move through options and hand focus off at either end."
+          "description": "How arrow keys move between options and the group.",
+          "default": "options_then_focus"
         },
         "activation": {
           "type": "string",
@@ -723,26 +2180,60 @@
             "change",
             "immediate"
           ],
-          "default": "enter",
-          "description": "With enter, arrow keys move a preview and Enter commits it. Change commits immediately. Immediate also submits on mouse selection."
+          "description": "When a radio selection activates: on Enter, when moving to another option, or immediately.",
+          "default": "enter"
         },
         "exit_on_enter": {
           "type": "boolean",
           "default": false,
-          "description": "Submit the dialog when a radio option is committed with Enter or a mouse click."
+          "description": "Submit when Enter activates the radio."
         },
         "start_unselected": {
           "type": "boolean",
           "default": true,
-          "description": "Hide the selected marker until the user commits an option with Enter."
+          "description": "Require an explicit choice before required validation passes."
         },
         "style": {
           "$ref": "#/$defs/style"
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "visible_when": {
+          "type": "string",
+          "description": "Condition controlling visibility; see conditions syntax."
+        },
+        "enabled_when": {
+          "type": "string",
+          "description": "Condition controlling enabled state."
+        },
+        "required_when": {
+          "type": "string",
+          "description": "Condition making the control required."
         }
       }
     },
     "text": {
       "type": "object",
+      "description": "String input control. .ratml shorthand elements password/textarea/file/date/time/color map to text with the corresponding kind.",
       "additionalProperties": false,
       "required": [
         "type",
@@ -754,7 +2245,8 @@
         },
         "id": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "label": {
           "type": "string"
@@ -768,34 +2260,99 @@
         },
         "password": {
           "type": "boolean",
-          "default": false
+          "default": false,
+          "description": "Mask input characters."
         },
         "max_length": {
           "type": "integer",
           "minimum": 1
         },
+        "min_length": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pattern": {
+          "type": "string",
+          "description": "Regex the submitted value must match."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "text",
+            "password",
+            "textarea",
+            "file",
+            "date",
+            "time",
+            "color"
+          ],
+          "description": "Text input kind.",
+          "default": "text"
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 4,
+          "description": "Visible rows for textarea, date, and similar formatted inputs."
+        },
         "filter": {
           "type": "string",
-          "minLength": 1,
-          "description": "Id of another control or container to filter as this input changes (each line of a textarea is a separate term)."
+          "description": "Id of another control or container to filter as this input changes; each textarea line is a separate OR term."
         },
         "filter_mode": {
           "type": "string",
           "enum": [
             "none",
-            "contains",
-            "fuzzy"
+            "fuzzy",
+            "contains"
           ],
-          "default": "contains",
-          "description": "How text in this input matches items of the filtered target."
+          "description": "Filter matching mode; `none` is invalid when filter is set.",
+          "default": "contains"
         },
         "style": {
           "$ref": "#/$defs/style"
+        },
+        "default": {
+          "description": "Initial/reset default value for this control; type depends on the control (string, bool, number, or index)."
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "visible_when": {
+          "type": "string",
+          "description": "Condition controlling visibility; see conditions syntax."
+        },
+        "enabled_when": {
+          "type": "string",
+          "description": "Condition controlling enabled state."
+        },
+        "required_when": {
+          "type": "string",
+          "description": "Condition making the control required."
         }
       }
     },
     "select": {
       "type": "object",
+      "description": "Single-choice select returning the selected option's value string.",
       "additionalProperties": false,
       "required": [
         "type",
@@ -808,22 +2365,28 @@
         },
         "id": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "label": {
           "type": "string"
         },
         "options": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "$ref": "#/$defs/choice_option"
-          }
+          },
+          "minItems": 1
         },
         "selected": {
           "type": "integer",
           "minimum": 0,
           "default": 0
+        },
+        "default": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Default selected option index."
         },
         "navigation": {
           "type": "string",
@@ -832,32 +2395,291 @@
             "options",
             "options_then_focus"
           ],
-          "default": "options_then_focus",
-          "description": "Control Up/Down behavior: move focus, wrap through options, or move through options and hand focus off at either end."
+          "description": "How arrow keys move between options and the group.",
+          "default": "options_then_focus"
         },
         "search": {
           "type": "string",
           "enum": [
             "none",
-            "contains",
-            "fuzzy"
+            "fuzzy",
+            "contains"
           ],
-          "default": "none",
-          "description": "Adds an inline filter input for the option list."
+          "description": "Inline filter mode for long option lists.",
+          "default": "none"
         },
         "dropdown": {
           "type": "boolean",
           "default": false,
-          "description": "Show a collapsed field by default; click or type to open the option list as a modal popup, and click again or press Esc to close. Search input is merged into the collapsed field."
+          "description": "Show a collapsed field and modal popup instead of an inline list."
         },
         "max_items": {
           "type": "integer",
           "minimum": 1,
-          "description": "Maximum number of visible option rows."
+          "description": "Maximum visible option rows; must be greater than zero."
         },
         "search_style": {
-          "$ref": "#/$defs/style",
-          "description": "Style for the search input."
+          "$ref": "#/$defs/style"
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "visible_when": {
+          "type": "string",
+          "description": "Condition controlling visibility; see conditions syntax."
+        },
+        "enabled_when": {
+          "type": "string",
+          "description": "Condition controlling enabled state."
+        },
+        "required_when": {
+          "type": "string",
+          "description": "Condition making the control required."
+        }
+      }
+    },
+    "table": {
+      "type": "object",
+      "description": "Aligned selectable or static table. Row cell counts must equal header count; selected/default must be in range when rows exist.",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id",
+        "headers"
+      ],
+      "properties": {
+        "type": {
+          "const": "table"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "interactive": {
+          "type": "boolean",
+          "default": true,
+          "description": "When false the table is static: not focusable, not selectable, and omitted from values."
+        },
+        "label": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Column headers. Validation requires at least one header.",
+          "minItems": 1
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/table_row"
+          },
+          "default": []
+        },
+        "selected": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "default": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Default selected row index."
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum visible data rows."
+        },
+        "align": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ],
+            "description": "Horizontal alignment.",
+            "default": "left"
+          },
+          "description": "Per-column alignment; defaults to left. At most one entry per header."
+        },
+        "navigation": {
+          "type": "string",
+          "enum": [
+            "focus",
+            "options",
+            "options_then_focus"
+          ],
+          "description": "How arrow keys move between options and the group.",
+          "default": "options_then_focus"
+        },
+        "border": {
+          "type": "string",
+          "enum": [
+            "none",
+            "plain",
+            "square",
+            "rounded",
+            "curved",
+            "double",
+            "thick",
+            "left",
+            "dashed",
+            "square_dashed",
+            "double_dashed",
+            "light_double_dashed",
+            "curved_dashed",
+            "rounded_dashed",
+            "dashed_curved",
+            "triple",
+            "triple_dashed",
+            "light_triple_dashed",
+            "quadruple",
+            "quadruple_dashed",
+            "light_quadruple_dashed",
+            "heavy_dashed",
+            "heavy_double_dashed",
+            "heavy_triple",
+            "heavy_triple_dashed",
+            "heavy_quadruple",
+            "heavy_quadruple_dashed"
+          ],
+          "description": "Border glyph style (solid, curved, or dashed). No sides are drawn unless `borders` selects them.",
+          "default": "rounded"
+        },
+        "borders": {
+          "type": "string",
+          "enum": [
+            "none",
+            "all",
+            "horizontal",
+            "vertical",
+            "top",
+            "right",
+            "bottom",
+            "left"
+          ],
+          "description": "Which border sides to draw.",
+          "default": "none"
+        },
+        "margin": {
+          "description": "Spacing in cells: a single integer for all sides or a per-side object. Defaults to 0.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "$ref": "#/$defs/spacing_sides"
+            }
+          ]
+        },
+        "padding": {
+          "description": "Spacing in cells: a single integer for all sides or a per-side object. Defaults to 0.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "$ref": "#/$defs/spacing_sides"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "visible_when": {
+          "type": "string",
+          "description": "Condition controlling visibility; see conditions syntax."
+        },
+        "enabled_when": {
+          "type": "string",
+          "description": "Condition controlling enabled state."
+        },
+        "required_when": {
+          "type": "string",
+          "description": "Condition making the control required."
+        }
+      }
+    },
+    "code": {
+      "type": "object",
+      "description": "Wrapped code text with muted punctuation, optional local scrolling, and copy support. Nested in a button, text supplies the label and style.",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "code"
+        },
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "width": {
+          "$ref": "#/$defs/dimension"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Visible viewport height; longer code scrolls locally. Zero is accepted but leaves no visible rows."
+        },
+        "copy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show a copy control using wl-copy, xclip, xsel, or pbcopy."
         },
         "style": {
           "$ref": "#/$defs/style"
@@ -866,6 +2688,7 @@
     },
     "slider": {
       "type": "object",
+      "description": "Slider returning a JSON number. Press Enter to edit the value numerically.",
       "additionalProperties": false,
       "required": [
         "type",
@@ -877,7 +2700,8 @@
         },
         "id": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "label": {
           "type": "string"
@@ -897,6 +2721,153 @@
         },
         "value": {
           "type": "integer"
+        },
+        "default": {
+          "type": "integer",
+          "description": "Default numeric value used by reset."
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "visible_when": {
+          "type": "string",
+          "description": "Condition controlling visibility; see conditions syntax."
+        },
+        "enabled_when": {
+          "type": "string",
+          "description": "Condition controlling enabled state."
+        },
+        "required_when": {
+          "type": "string",
+          "description": "Condition making the control required."
+        }
+      }
+    },
+    "number": {
+      "type": "object",
+      "description": "Numeric input returning a JSON number.",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "number"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "integer",
+          "default": 0
+        },
+        "default": {
+          "type": "integer"
+        },
+        "min": {
+          "type": "integer"
+        },
+        "max": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "tooltip": {
+          "type": "string"
+        },
+        "help": {
+          "type": "string"
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "visible_when": {
+          "type": "string"
+        },
+        "enabled_when": {
+          "type": "string"
+        },
+        "required_when": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string",
+          "description": "Regex the numeric string must match."
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        }
+      }
+    },
+    "progress": {
+      "type": "object",
+      "description": "Read-only progress indicator with percentage text and filled background.",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "progress"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number",
+          "default": 0
+        },
+        "max": {
+          "type": "number",
+          "default": 100
         },
         "style": {
           "$ref": "#/$defs/style"
@@ -918,6 +2889,12 @@
           "$ref": "#/$defs/image"
         },
         {
+          "$ref": "#/$defs/layout"
+        },
+        {
+          "$ref": "#/$defs/footer"
+        },
+        {
           "$ref": "#/$defs/box"
         },
         {
@@ -928,6 +2905,15 @@
         },
         {
           "$ref": "#/$defs/grid"
+        },
+        {
+          "$ref": "#/$defs/shape_graph"
+        },
+        {
+          "$ref": "#/$defs/bar_graph"
+        },
+        {
+          "$ref": "#/$defs/line_graph"
         },
         {
           "$ref": "#/$defs/checkbox"
@@ -942,169 +2928,22 @@
           "$ref": "#/$defs/select"
         },
         {
+          "$ref": "#/$defs/table"
+        },
+        {
+          "$ref": "#/$defs/code"
+        },
+        {
           "$ref": "#/$defs/slider"
         },
         {
-          "$ref": "#/$defs/layout"
+          "$ref": "#/$defs/number"
         },
         {
-          "$ref": "#/$defs/footer"
+          "$ref": "#/$defs/progress"
         }
-      ]
-    },
-    "hotkey": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "key",
-        "action"
       ],
-      "properties": {
-        "key": {
-          "type": "string",
-          "description": "Key or combo such as ctrl+s, ctrl+r, esc, enter, f2, or shift+tab."
-        },
-        "action": {
-          "type": "string",
-          "description": "quit/exit/cancel, return/save/submit, reset, focus, scroll, move, focus-next, focus-previous, choice-next, choice-previous."
-        },
-        "id": {
-          "type": "string",
-          "description": "Target element id for focus, scroll, or move actions."
-        },
-        "while_typing": {
-          "type": "boolean",
-          "default": false,
-          "description": "Allow a plain-character hotkey to fire while a text control is focused."
-        }
-      }
-    },
-    "layout": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "type"
-      ],
-      "properties": {
-        "type": {
-          "const": "layout"
-        },
-        "id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "title": {
-          "type": "string"
-        },
-        "direction": {
-          "$ref": "#/$defs/direction"
-        },
-        "border": {
-          "$ref": "#/$defs/border"
-        },
-        "x": {
-          "$ref": "#/$defs/dimension"
-        },
-        "y": {
-          "$ref": "#/$defs/dimension"
-        },
-        "width": {
-          "$ref": "#/$defs/dimension"
-        },
-        "height": {
-          "$ref": "#/$defs/dimension"
-        },
-        "align": {
-          "$ref": "#/$defs/alignment"
-        },
-        "justify": {
-          "type": "string",
-          "enum": [
-            "start",
-            "center",
-            "end",
-            "space_between",
-            "space_around"
-          ]
-        },
-        "cross_align": {
-          "type": "string",
-          "enum": [
-            "start",
-            "center",
-            "end",
-            "stretch"
-          ]
-        },
-        "padding": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 20,
-          "default": 0
-        },
-        "gap": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 0
-        },
-        "style": {
-          "$ref": "#/$defs/style"
-        },
-        "buttons": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/button"
-          }
-        },
-        "children": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/element"
-          }
-        }
-      }
-    },
-    "footer": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "type"
-      ],
-      "properties": {
-        "type": {
-          "const": "footer"
-        },
-        "position": {
-          "type": "string",
-          "enum": [
-            "top",
-            "bottom"
-          ],
-          "default": "bottom"
-        },
-        "alignment": {
-          "$ref": "#/$defs/alignment"
-        },
-        "separator": {
-          "type": "boolean",
-          "default": false
-        },
-        "style": {
-          "$ref": "#/$defs/style"
-        },
-        "buttons": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/button"
-          }
-        },
-        "children": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/element"
-          }
-        }
-      }
+      "description": "Any dialog element, discriminated by its `type` field."
     }
   }
 }

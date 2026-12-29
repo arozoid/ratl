@@ -217,10 +217,7 @@ fn find_matching_close(input: &str) -> Option<usize> {
             index += len;
             continue;
         }
-        match next_special(rest) {
-            Some(offset) => index += offset,
-            None => return None,
-        }
+        index += next_special(rest)?;
     }
     None
 }

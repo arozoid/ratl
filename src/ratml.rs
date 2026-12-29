@@ -203,6 +203,7 @@ fn scalar(key: &str, value: &str) -> Value {
         "max_length",
         "min_length",
         "max_items",
+        "margin",
         "margin_top",
         "margin_right",
         "margin_bottom",
@@ -220,10 +221,10 @@ fn scalar(key: &str, value: &str) -> Value {
             _ => Value::String(value.to_owned()),
         };
     }
-    if INTEGERS.contains(&key.as_str()) {
-        if let Ok(number) = value.parse::<i64>() {
-            return Value::Number(Number::from(number));
-        }
+    if INTEGERS.contains(&key.as_str())
+        && let Ok(number) = value.parse::<i64>()
+    {
+        return Value::Number(Number::from(number));
     }
     Value::String(value.to_owned())
 }
@@ -400,6 +401,17 @@ fn parse_element(node: &Node) -> Result<Value> {
             style.insert(name.to_owned(), value);
         }
     }
+    // Layouts and boxes have a dedicated `background` field that overrides
+    // `style.bg`. Other elements only have the nested style, so promote a
+    // top-level background attribute into `style.bg` for them.
+    if !matches!(node.name.as_str(), "layout" | "box" | "fieldset")
+        && let Some(value) = object.remove("background")
+    {
+        if style.contains_key("bg") {
+            bail!("conflicting bg and background attributes");
+        }
+        style.insert("bg".into(), value);
+    }
     if !style.is_empty() {
         object.insert("style".into(), Value::Object(style));
     }
@@ -483,10 +495,17 @@ fn parse_element(node: &Node) -> Result<Value> {
         }
         "table" => {
             parse_table_children(node, &mut object)?;
+            if let Some(Value::String(value)) = object.get("align") {
+                let alignments = value
+                    .split('|')
+                    .map(|entry| Value::String(entry.trim().to_owned()))
+                    .collect();
+                object.insert("align".into(), Value::Array(alignments));
+            }
             for property in ["margin", "padding"] {
                 let mut sides = Map::new();
                 for side in ["top", "right", "bottom", "left"] {
-                    let key = format!("{property}-{side}");
+                    let key = format!("{property}_{side}");
                     if let Some(value) = object.remove(&key) {
                         sides.insert(side.to_owned(), value);
                     }
@@ -522,6 +541,16 @@ fn parse_element(node: &Node) -> Result<Value> {
         && let Some(number) = Number::from_f64(number)
     {
         object.insert("max".into(), Value::Number(number));
+    }
+    if node.name == "line-graph" {
+        for key in ["y_min", "y_max"] {
+            if let Some(Value::String(value)) = object.get(key)
+                && let Ok(number) = value.parse::<f64>()
+                && let Some(number) = Number::from_f64(number)
+            {
+                object.insert(key.to_owned(), Value::Number(number));
+            }
+        }
     }
     Ok(Value::Object(object))
 }
