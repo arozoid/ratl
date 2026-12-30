@@ -72,6 +72,17 @@
       "default": false,
       "description": "Fill the entire terminal instead of drawing a centered card."
     },
+    "scrollbar": {
+      "type": "boolean",
+      "default": false,
+      "description": "Draw vertical scrollbars on overflowing dialog and local scroll views."
+    },
+    "scroll_speed": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 0.7,
+      "description": "Multiplier for wheel/keyboard scroll distance and swipe acceleration; queued wheel scrolling is animated at no more than 2 rows per frame."
+    },
     "enter_submits": {
       "type": "boolean",
       "default": true,

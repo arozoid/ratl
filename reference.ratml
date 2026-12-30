@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ratl title=".ratml api reference" gap="1" initial-focus="nav-overview" search-shortcut="/">
+<ratl title=".ratml api reference" gap="1" initial-focus="nav-overview" search-shortcut="/" scrollbar="true">
   <hotkeys>
     <hotkey key="q" action="quit"/>
     <hotkey key="ctrl+r" action="reset"/>
@@ -727,6 +727,8 @@
       <label>scroll_focused_box · interaction</label>
       <label>scroll_to_target · buttons</label>
       <label>scroll_up / down · theme</label>
+      <label>scrollbar · root</label>
+      <label>scroll_speed · root</label>
       <label>search · box</label>
       <label>search · choice-inputs</label>
       <label>search · containers</label>
@@ -1234,7 +1236,7 @@ ratl --schema</code>
             <spacer height="1"/>
             <label>Defaults apply to both formats.</label>
             <spacer height="1"/>
-            <table id="root-t1" interactive="false" headers="Field|Details" height="18" border="plain" borders="horizontal">
+            <table id="root-t1" interactive="false" headers="Field|Details" height="20" border="plain" borders="horizontal">
                 <row><cell>title</cell><cell>string, default 'ratl'</cell></row>
                 <row><cell>$schema</cell><cell>optional string; JSON schema URL</cell></row>
                 <row><cell>theme</cell><cell>preset name or object; default forest</cell></row>
@@ -1248,6 +1250,8 @@ ratl --schema</code>
                 <row><cell>max_width</cell><cell>u16, default 100; &gt;= min_width</cell></row>
                 <row><cell>padding</cell><cell>u16, default 1; max 20</cell></row>
                 <row><cell>fullscreen</cell><cell>bool, default false</cell></row>
+                <row><cell>scrollbar</cell><cell>bool, default false; show scrollbars</cell></row>
+                <row><cell>scroll_speed</cell><cell>positive float, default 0.7</cell></row>
                 <row><cell>enter_submits</cell><cell>bool, default true</cell></row>
                 <row><cell>gap</cell><cell>u16 vertical child gap; default 0</cell></row>
                 <row><cell>buttons_align</cell><cell>left|center|right; default right</cell></row>
@@ -1947,7 +1951,10 @@ ratl --schema</code>
             <label>focus, move, and navigate actions update container offsets</label>
             <label>as needed; navigate to a scroll container id resets its</label>
             <label>offset to 0. overflow clip suppresses overflow without</label>
-            <label>keyboard scrolling; visible is the default.</label>
+            <label>keyboard scrolling; visible is the default. With root</label>
+            <label>scrollbar="true", overflowing dialog and local scroll views</label>
+            <label>reserve a one-column gutter and draw a proportional track</label>
+            <label>(│) and thumb (█); non-overflowing views hide the scrollbar.</label>
             <spacer height="1"/>
             <label bold="true">Layout buttons</label>
             <spacer height="1"/>
@@ -3372,13 +3379,20 @@ ratl --json settings.json
             <label>stay fixed. Wheel over a choice cycles its options and</label>
             <label>focuses it, except when the choice is linked to a filter</label>
             <label>input (focus stays in the input). Wheel elsewhere scrolls</label>
-            <label>the global dialog by 3 rows. PageUp/PageDown scroll the</label>
-            <label>nearest scrollable container containing the focused</label>
-            <label>control/button (or the active scroll container fallback) by</label>
-            <label>scroll_step (5 rows), otherwise the global viewport by</label>
-            <label>scroll_step. Focused inline layout/footer buttons resolve to</label>
-            <label>their enclosing scrollable layout; this reference's left nav</label>
-            <label>and right main are independent overflow=scroll layouts.</label>
+            <label>the global dialog by 2 rows times root scroll_speed (default</label>
+            <label>0.7). Rapid same-direction wheel inputs build scroll force up</label>
+            <label>to 4x, while a continuous swipe is capped at 1.5 viewport</label>
+            <label>heights times scroll_speed (1.05 at default) and resets after a</label>
+            <label>pause, reversal, or burst. Queued wheel input is animated at</label>
+            <label>no more than 2 terminal rows per rendered frame (about 60 fps),</label>
+            <label>so fast swipes stay readable instead of jumping several blocks</label>
+            <label>at once. PageUp/PageDown scroll the nearest scrollable container</label>
+            <label>containing the focused control/button (or the active scroll</label>
+            <label>container fallback) by scroll_step (5 rows), otherwise the</label>
+            <label>global viewport by scroll_step. Focused inline layout/footer</label>
+            <label>buttons resolve to their enclosing scrollable layout; this</label>
+            <label>reference's left nav and right main are independent</label>
+            <label>overflow=scroll layouts with scrollbar="true" on the root.</label>
             <spacer height="1"/>
             <code copy="true" height="7">&lt;layout id="nav" x="0" y="0" width="30%" height="100%"
         border="left" overflow="scroll"

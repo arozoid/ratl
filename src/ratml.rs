@@ -177,6 +177,7 @@ fn scalar(key: &str, value: &str) -> Value {
         "underlined",
         "dim",
         "fullscreen",
+        "scrollbar",
         "enter_submits",
         "legend",
         "axes",
@@ -225,6 +226,12 @@ fn scalar(key: &str, value: &str) -> Value {
         && let Ok(number) = value.parse::<i64>()
     {
         return Value::Number(Number::from(number));
+    }
+    if matches!(key.as_str(), "scroll_speed")
+        && let Ok(number) = value.parse::<f64>()
+        && let Some(number) = Number::from_f64(number)
+    {
+        return Value::Number(number);
     }
     Value::String(value.to_owned())
 }

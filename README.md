@@ -1,226 +1,493 @@
 # ratl
 
-ratl renders interactive terminal dialogs from `.ratml` documents. `.ratml` is a small, XML-based interface format for layout, controls, styling, validation, and actions.
+**declarative terminal interfaces, powered by ratatui.**
 
-## quick start
+ratl renders interactive terminal dialogs from `.ratml` documents. `.ratml` is a lightweight XML-based interface format for defining layouts, controls, styling, validation, and actions.
+
+interfaces can be written in `.ratml` or JSON, with support for keyboard and mouse interaction, nested layouts, local scrolling, and conditional behaviour.
+
+## getting started
+
+### installation
+
+build from source:
+
+```sh
+cargo build --release --offline
+```
+
+### running a dialog
 
 ```sh
 ratl dialog.ratml
+```
+
+ratl also supports JSON documents:
+
+```sh
 ratl --json settings.json
+```
+
+without a file, ratl looks for `./ratl.ratml`. when standard input is piped, it reads JSON from stdin.
+
+to validate a document without opening the interface:
+
+```sh
+ratl --validate dialog.ratml
+```
+
+to open the complete API reference:
+
+```sh
 ratl --schema
 ```
 
-`ratl FILE` reads `.ratml`. `ratl --json FILE` reads the JSON dialog representation. Without a file, ratl reads `./ratl.ratml`, or JSON from standard input when stdin is piped. `ratl --validate FILE` checks a document without opening the dialog.
+## a simple example
 
-## element reference
-
-Each element entry follows the same order: definition, options, value behavior, example. The static reference is available with `ratl --schema` and in [reference.ratml](reference.ratml).
-
-### `<ratl>`: dialog document
-
-Contains a theme, symbols, hotkeys, layout elements, and an optional footer. Global options include `title`, `width`, `min-width`, `max-width`, `padding`, `gap`, `fullscreen`, `initial-focus`, `search-shortcut`, `enter-submits`, `buttons-align`, and `border`.
-
-`border` accepts `rounded`/`curved` (default), `plain`/`square`, `double`, `thick`, `dashed`, `curved_dashed`, `triple`, `quadruple`, `heavy_dashed`, `heavy_triple`, `heavy_quadruple`, `left`, or `none`. `none` removes the bounding box and draws an unframed card. Top-level `<footer>` elements are pinned to the terminal edge outside the card; other children stay inside the card.
+a `.ratml` document describes an interface through elements and their attributes.
 
 ```xml
-<ratl title="settings" width="80%" min-width="60" padding="1" border="rounded">
+<?xml version="1.0" encoding="UTF-8"?>
+<ratl title="settings" width="80%" padding="1">
+
     <label>network settings</label>
+
+    <text id="hostname"
+          label="hostname"
+          placeholder="example.local"/>
+
+    <number id="port"
+            label="port"
+            value="8080"
+            min="1"
+            max="65535"/>
+
+    <checkbox id="notifications"
+              label="desktop notifications"
+              checked="true"/>
+
+    <buttons>
+        <button action="cancel">cancel</button>
+        <button action="submit" kind="primary">save</button>
+    </buttons>
+
 </ratl>
 ```
 
-### `<box>`, `<fieldset>`, `<row>`, `<column>`, `<grid>`: layout
+elements can be nested to create more complex interfaces, with styling, layout, validation, and interaction defined directly in the document.
 
-Containers group and place elements. Options vary by element and include `id`, `title`, `direction`, `width`, `height`, `align`, `justify`, `wrap`, `flex`, `overflow`, `visibility`, `gap`, `padding`, `border`, `borders`, `border-style`, `border-color` (`border-fg`), `background`, and `search`. A searchable box or fieldset uses `search="contains"` or `search="fuzzy"`; its title, ids, labels, descriptions, and child content are searchable. Search inputs can be styled with `search-style` / `search-*` attributes (for example `search-fg`, `search-bg`, `search-bold`). `overflow="scroll"` on a box with an `id` scrolls that box locally while surrounding content stays fixed; `overflow="clip"` clips overflow, and `overflow="visible"` (default) does not clip.
+## interface structure
 
-```xml
-<fieldset id="network" title="network" search="contains">
-    <text id="hostname" label="hostname" placeholder="example.local"/>
-    <number id="port" label="port" value="22" min="1" max="65535"/>
-</fieldset>
-```
+ratl provides several types of elements, each serving a different purpose.
 
-### `<layout>` and `<footer>`: boundless layout
+### document
 
-A top-level `<layout>` replaces the centered dialog card and is positioned directly on the terminal canvas without an outer box. Multiple layouts can share the canvas.
+`<ratl>` is the root element. it contains the interface, including its theme, layout, controls, hotkeys, and optional footer.
 
-Options include `id`, `title`, `direction`, `border`, `borders`, `border-style`, `border-color` (`border-fg`), `x`, `y`, `width`, `height`, `align`, `justify`, `cross-align`, `padding`, `gap`, `overflow`, `buttons-direction`, `background`, `style`, and flattened control metadata (`visible-when`, `enabled-when`, `required-when`, etc.). Positions and sizes accept cells or percentages; an explicit layout height percentage resolves against the canvas height remaining after pinned top/bottom footers. `overflow` accepts `visible`, `clip`, or `scroll`; `scroll` requires a non-empty `id` and scrolls only that layout's content, so one pane can scroll while another stays fixed. `buttons-direction` arranges inline layout buttons in a `row` (default) or `column`. Inline `<buttons>` inside a layout are added to dialog focus and actions.
+common attributes include:
 
-`border` is a legacy side shortcut and glyph style; `borders` (`none`/`all`/`horizontal`/`vertical`/`top`/`right`/`bottom`/`left`) overrides side selection, `border-style` selects the glyph independently, and `border-color` overrides the border foreground. `background` fills the layout or box, including borders and title, and is inherited by descendants unless overridden.
+| attribute | description |
+|---|---|
+| `title` | dialog title |
+| `width` | dialog width |
+| `min-width` | minimum width |
+| `max-width` | maximum width |
+| `padding` | inner spacing |
+| `gap` | spacing between elements |
+| `fullscreen` | use the available terminal space |
+| `border` | dialog border style |
+| `scrollbar` | show scrollbars |
+| `scroll-speed` | scrolling speed multiplier |
+| `initial-focus` | initially focused element |
+| `enter-submits` | allow Enter to submit |
+| `buttons-align` | button alignment |
 
-A `<footer>` pins a label or button row to the top or bottom edge. Options are `position` (`top` or `bottom`, default `bottom`), `alignment` (`left`, `center`, or `right`), `separator`, and `style`. Inline `<buttons>` are supported inside a footer. Top-level footers stay outside the centered dialog card as well as in boundless layout mode.
+border styles include `rounded`, `plain`, `double`, `thick`, `dashed`, `triple`, `quadruple`, and `none`, among others.
+
+### layout containers
+
+containers organise elements and control how they are positioned.
+
+| element | purpose |
+|---|---|
+| `<box>` | general-purpose container |
+| `<fieldset>` | grouped content with an optional title |
+| `<row>` | horizontal arrangement |
+| `<column>` | vertical arrangement |
+| `<grid>` | grid-based arrangement |
+| `<layout>` | independently positioned terminal layout |
+
+containers support attributes for sizing, alignment, spacing, borders, colours, visibility, and overflow.
+
+layouts can be positioned directly on the terminal canvas using `x`, `y`, `width`, and `height`. multiple layouts can share the same canvas, allowing interfaces with independent panels and scrolling areas.
 
 ```xml
 <ratl border="none">
-    <layout id="side" x="0" y="0" width="30%" height="100%" border="left"
-            overflow="scroll" padding="1">
+
+    <layout id="sidebar"
+            x="0" y="0"
+            width="30%" height="100%"
+            border="right">
+
         <label>navigation</label>
+
     </layout>
-    <layout id="main" x="30%" y="0" width="70%" height="100%" border="none"
-            overflow="scroll" padding="1" gap="1">
+
+    <layout id="content"
+            x="30%" y="0"
+            width="70%" height="100%"
+            padding="1">
+
         <label>content</label>
-        <buttons>
-            <button label="close" action="cancel"/>
-        </buttons>
+
     </layout>
-    <footer position="bottom" alignment="center" separator="true">
-        <label dim="true">esc cancels</label>
-    </footer>
+
 </ratl>
 ```
 
-### `<hotkeys>` and `<hotkey>`: global shortcuts
+`overflow` supports `visible`, `clip`, and `scroll`. scrollable containers require an `id` and maintain their own scroll position.
 
-Hotkeys are resolved before control input. Each `<hotkey>` accepts `key`, `action`, an optional `id` for element-targeted actions, and optional `while-typing` (`"true"` to let a plain-character binding fire while a text control is focused; default ignored while typing). Keys support combos such as `ctrl+s`, `ctrl+r`, `esc`, `enter`, `f2`, and `shift+tab`.
+### footers
 
-Actions are `quit`/`exit`/`cancel`, `return`/`save`/`submit`, `reset` (optionally with `id`), `focus` (with `id`), `scroll` (with `id`), `move` (focus and scroll with `id`), `navigate` (with `id`; focuses the target when focusable and scrolls it into view), `focus-next`, `focus-previous`, `choice-next` (with `id`), and `choice-previous` (with `id`). Plain-letter bindings are ignored while typing in a text control unless `while-typing` is enabled.
+`<footer>` pins content to the top or bottom of the terminal.
 
 ```xml
-<hotkeys>
-    <hotkey key="ctrl+s" action="return"/>
-    <hotkey key="ctrl+r" action="reset"/>
-    <hotkey key="f2" action="focus" id="username"/>
-</hotkeys>
+<footer position="bottom"
+        alignment="center"
+        separator="true">
+
+    <label dim="true">esc cancels</label>
+
+</footer>
 ```
 
-### `<label>`, `<separator>`, `<spacer>`, `<image>`, `<progress>`: display
+footers can contain labels and buttons and remain outside the main dialog card.
 
-These elements display text, spacing, images, or progress without accepting input. Style options include `fg`, `bg`, `bold`, `italic`, `underlined`, and `dim`. `image` also accepts `path`, `width`, `height`, `fit`, `align`, `valign`, and `alt`; `progress` accepts numeric `value` and `max`.
+## controls
 
-Labels, choice options, buttons, headers, and table cells also support inline `<color ...>text</color>` markup in their decoded text: `fg`/`color`, `bg`/`background`, `bold`/`b`, `italic`/`i`, `underline`/`u`, `dim`, and `highlight`/`reverse` (a boolean for reversed video, or a colour for background highlight). Because `.ratml` is XML, escape the markup angle brackets as XML entities in `.ratml` source (JSON strings use the literal tags directly). Focused or selected rows strip markup so the focus highlight stays readable, and filtering ignores markup tags. Escape literal markup with `\<color` and `\</color>` (in `.ratml` source, `\&lt;color` and `\&lt;/color&gt;`); malformed or unmatched tags stay literal.
+ratl includes several types of interactive controls.
 
-```xml
-<label bold="true" fg="#89b4fa">connected</label>
-<label>&lt;color fg="#6aa84f" bold&gt;r&lt;/color&gt;
-    &lt;color bg="#252825"&gt;run&lt;/color&gt;</label>
-<progress label="copy" value="45" max="100"/>
-```
+### text input
 
-### `<text>`, `<password>`, `<textarea>`, `<file>`: string input
+| element | returned value | purpose |
+|---|---|---|
+| `<text>` | string | single-line text input |
+| `<password>` | string | masked text input |
+| `<textarea>` | string | multiline text input |
+| `<file>` | string | filesystem path input |
 
-These controls return strings. Options include `id`, `label`, `value`, `default`, `placeholder`, `description`, `tooltip`, `help`, `required`, `min-length`, `max-length`, `pattern`, `readonly`, `disabled`, `visible-when`, `enabled-when`, and `required-when`. `password` masks the value, `textarea` uses `rows` for its visible height, and `file` edits a path without launching a picker.
+common attributes include `id`, `label`, `value`, `default`, `placeholder`, `description`, `required`, `readonly`, `disabled`, `min-length`, `max-length`, and `pattern`.
 
-Set `filter="id"` on an input (or textarea) to filter another element as you type: labels, lines, checkboxes, radio/select options, table rows, or children of a container with that `id`. `filter-mode` defaults to `contains` and also accepts `fuzzy`; each non-empty line of a textarea is a separate OR term. The input and the filtered list keep their own `style`, borders, and colors. Arrow keys on the input move through a filtered choice list.
+### numeric input
 
-```xml
-<text id="username" label="username" required="true" min-length="3" max-length="24"/>
-<password id="token" label="access token"/>
-<textarea id="notes" label="notes" rows="4"/>
-<file id="config" label="configuration path"/>
-```
+| element | returned value | purpose |
+|---|---|---|
+| `<number>` | number | numeric input |
+| `<slider>` | number | adjustable range |
 
-### `<number>` and `<slider>`: numeric input
+both support `min`, `max`, `step`, `value`, and `default`.
 
-Both return JSON numbers. `number` accepts `value`, `default`, `min`, `max`, and `step`; `slider` accepts the same bounds and a visible range control.
+### boolean input
 
-```xml
-<number id="port" label="port" value="8080" min="1" max="65535" step="1"/>
-<slider id="volume" label="volume" min="0" max="100" step="5" value="60"/>
-```
+| element | returned value | purpose |
+|---|---|---|
+| `<checkbox>` | boolean | checkbox |
+| `<switch>` | boolean | compact toggle |
 
-### `<checkbox>` and `<switch>`: boolean input
+both support `checked`, `default`, `label`, `description`, and conditional attributes.
 
-Both return JSON booleans and accept `id`, `label`, `checked`, `default`, `description`, `disabled`, and conditional attributes. `switch` uses the compact toggle style.
+### selection
 
-```xml
-<checkbox id="notifications" label="desktop notifications" checked="true"/>
-<switch id="autosave" label="auto-save"/>
-```
+| element | returned value | purpose |
+|---|---|---|
+| `<radio>` | string | option selection |
+| `<select>` | string | dropdown or option list |
 
-### `<radio>` and `<select>`: choice input
-
-Both return the selected option value as a JSON string. Options are child `<option>` elements; each accepts optional `value`. Controls accept `id`, `label`, `selected`, `default`, `navigation`, `disabled`, and (for `select`) `search` (`contains` or `fuzzy`), `dropdown`, `max-items`, plus `search-style`/`search-*` styling for the filter input.
-
-`dropdown="true"` shows a collapsed field by default. Click the field or start typing to open the option list as a modal popup; click the field again or press Esc to close it. The search input is merged into the collapsed field. An empty filter shows all options up to `max-items`, which limits how many option rows are visible at once.
+options are defined using `<option>` elements:
 
 ```xml
-<select id="theme" label="theme" selected="0" search="contains" dropdown="true" max-items="8">
+<select id="theme"
+        label="theme"
+        selected="0"
+        search="contains"
+        dropdown="true">
+
     <option value="catppuccin">catppuccin</option>
     <option value="nord">nord</option>
+
 </select>
 ```
 
-### `<date>`, `<time>`, `<color>`: formatted string input
+selection controls support keyboard navigation, optional filtering, and custom option values.
 
-Each returns a string. `date` is a compact dropdown that opens a calendar and returns `YYYY-MM-DD`. `time` uses scrolling segments and returns `HH:MM` or `HH:MM:SS`. `color` accepts `#RGB` or `#RRGGBB` and displays a swatch.
+### formatted input
+
+| element | returned value | purpose |
+|---|---|---|
+| `<date>` | string | calendar input (`YYYY-MM-DD`) |
+| `<time>` | string | time input (`HH:MM` or `HH:MM:SS`) |
+| `<color>` | string | hexadecimal colour input |
+
+### tables
+
+`<table>` displays aligned data and optionally allows row selection.
 
 ```xml
-<date id="birthday" label="date" value="2026-12-25"/>
-<time id="alarm" label="time" value="07:30"/>
-<color id="accent" label="accent" value="#89b4fa"/>
-```
+<table id="devices"
+       headers="name|state"
+       height="4">
 
-### `<table>`: aligned data and selection
+    <row value="wifi">
+        <cell>wifi</cell>
+        <cell>on</cell>
+    </row>
 
-Options include `id`, `label`, `headers`, `interactive`, `selected`, `default`, `height`, `align`, `navigation`, `border`, `borders`, `padding`, and `margin`. `interactive` defaults to true; selectable tables return their selected row `value`. `interactive="false"` makes a static table with no focus, selection marker, or returned control value. Child `<row value="...">` elements contain `<cell>` elements.
+    <row value="bluetooth">
+        <cell>bluetooth</cell>
+        <cell>off</cell>
+    </row>
 
-```xml
-<table id="devices" headers="name|state" height="4">
-    <row value="wifi"><cell>wifi</cell><cell>on</cell></row>
-    <row value="bluetooth"><cell>bluetooth</cell><cell>off</cell></row>
 </table>
 ```
 
-### `<code>`: wrapped code text
+tables are interactive by default. set `interactive="false"` to display data without selection or focus.
 
-`code` wraps text and can scroll in a bounded viewport. Options are `id`, `width`, `height`, `copy`, and the usual style attributes. With `copy="true"`, a copy button uses `wl-copy`, `xclip`, `xsel`, or `pbcopy` when available. Punctuation characters `<>:;"'()[]{}\|`` use the theme muted color. Nested inside a `<button>`, code text becomes the button label and its style applies to that label.
+### display elements
+
+these elements display information without accepting input.
+
+| element | purpose |
+|---|---|
+| `<label>` | text |
+| `<separator>` | visual separator |
+| `<spacer>` | empty space |
+| `<image>` | terminal image |
+| `<progress>` | progress indicator |
+| `<code>` | wrapped code text with optional copying |
+
+## styling
+
+ratl supports styling through element attributes and document themes.
+
+common style attributes include:
+
+- `fg` and `bg` for foreground and background colours.
+- `bold` and `italic` for text emphasis.
+- `underlined` for underlined text.
+- `dim` for subdued text.
+- `border-color` and `border-style` for container borders.
+
+colours can use named theme values or hexadecimal colours.
+
+inline colour markup is also supported inside labels, buttons, choice options, headers, and table cells.
 
 ```xml
-<code id="command" width="60" height="4" copy="true">ratl --json settings.json</code>
+<label>
+    &lt;color fg="#6aa84f" bold&gt;connected&lt;/color&gt;
+</label>
 ```
 
-### `<buttons>` and `<button>`: actions
+available inline attributes include `fg`, `bg`, `bold`, `italic`, `underline`, `dim`, and `highlight`.
 
-Buttons accept `id`, `action`, `kind`, `dropdown-on`, `label-style`, and an optional `<menu>` containing `<item>` elements. Actions are `submit`, `cancel`, `reset`, `reset:<id>`, `reset_box:<id>`, `focus:<id>`, `scroll:<id>`, `move:<id>`, `navigate:<id>`, `focus-next`, `focus-previous`, `submit:<id>`, `toggle:<id>`, `choice-next:<id>`, and `choice-previous:<id>`. `return`/`save` alias `submit`, and `quit`/`exit` alias `cancel`. `navigate:<id>` scrolls a control, box/layout, graph, code block, progress element, table, or button into view, focusing controls and buttons when possible; navigating to a scroll container's id resets that container's scroll offset to the top.
+## interaction
+
+ratl supports both keyboard and pointer interaction.
+
+| input | behaviour |
+|---|---|
+| `tab` | next control |
+| `shift+tab` | previous control |
+| `enter` | activate focused control |
+| `space` | toggle boolean controls |
+| arrow keys | navigate choices and values |
+| `esc` | close popup or cancel |
+| `page up/down` | scroll the active container |
+
+mouse clicks can focus and activate controls, while wheel scrolling works with individual scrollable containers.
+
+scrolling is animated and supports acceleration for repeated input. the root `scroll-speed` attribute controls the overall speed.
+
+### hotkeys
+
+global shortcuts can be defined using `<hotkeys>` and `<hotkey>`.
 
 ```xml
-<buttons>
-    <button id="cancel" action="cancel">cancel</button>
-    <button id="save" action="submit" kind="primary">save</button>
-</buttons>
+<hotkeys>
+
+    <hotkey key="ctrl+s" action="return"/>
+    <hotkey key="ctrl+r" action="reset"/>
+    <hotkey key="f2" action="focus" id="username"/>
+
+</hotkeys>
 ```
 
-## value contract
+available actions include:
 
-Submitted output is a JSON object containing `action`, `button`, `values`, and optional `button_id`, `button_action`, `menu_item`, and `hotkey` fields when a button, dropdown menu item, or hotkey triggered the outcome. String controls return strings; checkbox and switch return booleans; number and slider return numbers; radio and select return the selected option value; tables return the selected row value or `null` when no row is selected. Display elements do not appear in `values`.
+- `submit`, `return`, and `save`
+- `cancel`, `quit`, and `exit`
+- `reset`
+- `focus`
+- `scroll`
+- `move`
+- `navigate`
+- `focus-next` and `focus-previous`
+- `choice-next` and `choice-previous`
 
-Focused text controls styled with explicit `fg`/`bg` colors keep those colors instead of the theme focus highlight. When a filter input is focused, the linked radio's selected row keeps the focus highlight and arrow marker.
+actions can target specific elements using the `id` attribute.
 
-Initial values come from `value`/`checked`/`selected`. Reset restores `default` when provided, otherwise the original initial value. When a value is missing, ratl uses the control's initial value, then its default, then a type-specific empty value (`""`, `false`, `0`, or the first available choice).
+## validation and conditions
+
+controls can define validation rules directly in their attributes.
+
+string controls support:
+
+- `required`
+- `min-length`
+- `max-length`
+- `pattern`
+
+numeric controls support:
+
+- `min`
+- `max`
+- `step`
+
+conditional attributes allow controls and elements to respond to other values:
+
+- `visible-when`
+- `enabled-when`
+- `required-when`
+
+conditions can reference another control by its `id`, compare against a value, or invert a match using `!`.
+
+## filtering and search
+
+ratl supports filtering for both containers and individual controls.
+
+containers can use:
+
+```xml
+<fieldset id="network"
+          title="network"
+          search="contains">
+    ...
+</fieldset>
+```
+
+`search` supports `contains` and `fuzzy` matching.
+
+inputs can also filter another element using `filter`:
+
+```xml
+<text id="search"
+      label="search"
+      filter="applications"
+      filter-mode="fuzzy"/>
+```
+
+filtering supports choice options, table rows, text lines, and container children. arrow keys can be used to navigate filtered choice lists.
+
+## actions and submission
+
+buttons define what happens when an interface is submitted or an action is triggered.
+
+```xml
+<button action="cancel">cancel</button>
+<button action="submit" kind="primary">save</button>
+```
+
+additional actions can target other controls, including resetting values, changing focus, navigating to elements, and moving through choices.
+
+buttons also support dropdown menus containing `<item>` elements.
+
+## output
+
+when a dialog is submitted, ratl returns a JSON object containing the action, button information, and control values.
+
+for example:
 
 ```json
 {
-  "name": "Ada Lovelace",
-  "notifications": true,
-  "volume": 60,
-  "mode": "normal"
+    "action": "submit",
+    "button": "save",
+    "values": {
+        "hostname": "example.local",
+        "port": 8080,
+        "notifications": true
+    }
 }
 ```
 
-Validation runs when the dialog submits. `required`, `min-length`, `max-length`, and `pattern` apply to strings; `min`, `max`, and `step` apply to numbers. Conditions use a control id, an optional `=value`, or a `!` prefix to invert the match.
+values retain their respective JSON types:
 
-## json dialog representation
+| control | JSON type |
+|---|---|
+| text, password, textarea, file | string |
+| date, time, color | string |
+| number, slider | number |
+| checkbox, switch | boolean |
+| radio, select | string |
+| table | selected row value or null |
 
-JSON uses the same element model as `.ratml`. Each child has a `type`; nested elements use `children`. For example:
+display elements do not appear in the returned values.
+
+initial values can be set with `value`, `checked`, or `selected`. resetting a control restores its `default` value when provided, otherwise its original initial value.
+
+## JSON documents
+
+ratl also accepts JSON as an alternative to `.ratml`.
+
+each element uses a `type` field, with nested elements defined through `children`.
 
 ```json
 {
-  "title": "profile",
-  "children": [
-    {"type": "text", "id": "name", "label": "name", "value": "Ada Lovelace"},
-    {"type": "checkbox", "id": "notifications", "label": "desktop notifications", "checked": true},
-    {"type": "slider", "id": "volume", "min": 0, "max": 100, "value": 60},
-    {"type": "radio", "id": "mode", "selected": 0, "options": [
-      {"label": "normal", "value": "normal"},
-      {"label": "safe", "value": "safe"}
-    ]}
-  ]
+    "title": "profile",
+    "children": [
+        {
+            "type": "text",
+            "id": "name",
+            "label": "name",
+            "value": "Ada Lovelace"
+        },
+        {
+            "type": "checkbox",
+            "id": "notifications",
+            "label": "desktop notifications",
+            "checked": true
+        },
+        {
+            "type": "slider",
+            "id": "volume",
+            "min": 0,
+            "max": 100,
+            "value": 60
+        }
+    ]
 }
 ```
 
-## keyboard and pointer
+both formats use the same underlying element model and support the same interface functionality.
 
-Tab and Shift+Tab move focus. Arrow keys change choices and values. Space toggles boolean controls. Enter activates the focused control or button. Esc closes an open menu, dropdown, or date popup, then cancels. Page Up and Page Down scroll the local scroll container containing the focused control or button, falling back to the global dialog viewport. Mouse clicks focus and activate controls; wheel scrolling over a scrollable layout or box moves only that container, leaving others fixed. `navigate:<id>` actions bring other elements into view and focus them when focusable. `ratl --schema` opens the full two-pane API reference (left table of contents and searchable symbol index, right documentation) built from the same `.ratml` format.
+## API reference
+
+the complete element and attribute reference is available directly inside ratl:
+
+```sh
+ratl --schema
+```
+
+the reference is built using ratl itself and includes a searchable symbol index, navigation, and detailed element documentation.
+
+a static version is also available in [`reference.ratml`](reference.ratml).
 
 ## development
 
-Build offline with `cargo build --release --offline`. The project targets Rust 2024 and uses ratatui for terminal rendering.
+ratl is written in rust and uses ratatui for terminal rendering.
+
+build the project offline:
+
+```sh
+cargo build --release --offline
+```
+
+the project targets rust 2024.

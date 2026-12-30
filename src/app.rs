@@ -14,6 +14,23 @@ use crate::model::{
     RadioActivation, TextKind,
 };
 
+/// Wheel scrolling starts at this many lines per event and accelerates with
+/// rapid repeated events in the same direction.
+const WHEEL_SCROLL_STEP: u16 = 2;
+/// Repeated scroll inputs within this window build up scroll force.
+const SCROLL_FORCE_WINDOW: Duration = Duration::from_millis(200);
+/// Maximum velocity multiplier for sustained fast scrolling.
+const MAX_SCROLL_FORCE: u16 = 4;
+/// A continuous touchpad swipe or wheel burst may travel at most 1.5 viewport
+/// heights times scroll_speed before its gesture budget resets.
+const SCROLL_SWIPE_WINDOW: Duration = Duration::from_millis(500);
+const SCROLL_SWIPE_NUMERATOR: u32 = 3;
+const SCROLL_SWIPE_DENOMINATOR: u32 = 2;
+/// The renderer never moves more than this many terminal rows on a single
+/// frame. Queued wheel input is animated at this pace in the event loop so
+/// fast swipes stay readable instead of jumping screens at once.
+pub const SCROLL_FRAME_MAX_LINES: u16 = 2;
+
 /// A decoded image, kept in RGBA so the renderer can blend transparency over
 /// the dialog background.
 #[derive(Debug, Clone)]
@@ -250,11 +267,22 @@ pub struct App {
     pub scroll_targets: HashMap<String, ScrollTargetInfo>,
     /// Rendered local scroll container geometry keyed by box/layout id.
     pub scroll_containers: HashMap<String, ScrollContainerInfo>,
+    /// Memoized natural heights of dialog elements keyed by element address
+    /// and available width. Reused across draws while the visible element tree
+    /// is unfiltered and unchanged.
+    pub(crate) height_cache: HashMap<(usize, u16), u16>,
     /// Height of the visible content viewport on the last draw.
     pub content_height: u16,
     /// Most recently targeted local scroll container, used by PageUp/PageDown
     /// when focus is not inside a scrollable box or layout.
     active_scroll_container: Option<String>,
+    /// Consecutive same-direction scroll force used to accelerate scrolling.
+    scroll_force: u16,
+    last_scroll_at: Option<Instant>,
+    last_scroll_direction: i32,
+    scroll_gesture_started: Option<Instant>,
+    scroll_gesture_used: u16,
+    scroll_remainder: f64,
 }
 
 impl App {
@@ -331,8 +359,15 @@ impl App {
             focus_rects: HashMap::new(),
             scroll_targets: HashMap::new(),
             scroll_containers: HashMap::new(),
+            height_cache: HashMap::new(),
             content_height: 0,
             active_scroll_container: None,
+            scroll_force: 0,
+            last_scroll_at: None,
+            last_scroll_direction: 0,
+            scroll_gesture_started: None,
+            scroll_gesture_used: 0,
+            scroll_remainder: 0.0,
         };
         Ok(app)
     }
@@ -344,6 +379,14 @@ impl App {
                 .get(input)
                 .is_some_and(|(target, _)| target == choice_id)
         })
+    }
+
+    /// Whether a draw pass must reconcile the previous filtered-option map
+    /// with the new one (clearing a filter also has to reset the selection).
+    pub fn filter_sync_needed(&self, visible: &HashMap<String, Vec<usize>>) -> bool {
+        !visible.is_empty()
+            || !self.visible_options.is_empty()
+            || !self.pending_filter_reset.is_empty()
     }
 
     /// Keep filtered choice selections pointing at a visible row. When a
@@ -1057,7 +1100,9 @@ impl App {
         }
     }
 
-    pub fn handle_scroll(&mut self, column: u16, row: u16, direction: i32) {
+    /// Apply one wheel scroll input. Returns whether visible state moved so
+    /// the event loop only paints animation frames that actually advance.
+    pub fn handle_scroll(&mut self, column: u16, row: u16, direction: i32) -> bool {
         if let Some(id) = self.mouse_regions.iter().rev().find_map(|region| {
             if !region
                 .area
@@ -1070,8 +1115,17 @@ impl App {
                 _ => None,
             }
         }) {
-            self.scroll_container(&id, direction);
-            return;
+            let viewport_height = self
+                .scroll_containers
+                .get(&id)
+                .map_or(0, |info| info.viewport.height);
+            let delta = self.scroll_delta(
+                direction,
+                WHEEL_SCROLL_STEP,
+                viewport_height,
+                SCROLL_FRAME_MAX_LINES,
+            );
+            return self.scroll_container(&id, delta);
         }
         // A wheel over a select/radio should move through its options rather
         // than scrolling the dialog container (which is a no-op when the
@@ -1104,6 +1158,7 @@ impl App {
                 .map(str::to_owned)
         });
         if let Some(id) = choice_id {
+            let focus_before = self.focus;
             if from_pointer {
                 // Wheel scrolling a list linked to a filter input should move
                 // the selection without pulling focus out of that input.
@@ -1132,31 +1187,115 @@ impl App {
                     (position + 1).min(order.len() - 1)
                 };
                 if let Some(index) = order.get(target) {
+                    let selected_before = self.current_choice(&id);
+                    let radio_before = self.radio_focus.get(&id).copied();
                     self.move_choice_cursor(&id, *index);
-                    return;
+                    return self.focus != focus_before
+                        || self.current_choice(&id) != selected_before
+                        || self.radio_focus.get(&id).copied() != radio_before;
                 }
             }
+            if self.focus != focus_before {
+                return true;
+            }
         }
-        self.scroll_by(direction.saturating_mul(3));
+        let viewport_height = self.content_height;
+        let delta = self.scroll_delta(
+            direction,
+            WHEEL_SCROLL_STEP,
+            viewport_height,
+            SCROLL_FRAME_MAX_LINES,
+        );
+        let scroll_before = self.scroll;
+        self.scroll_by(delta);
+        self.scroll != scroll_before
+    }
+
+    /// Convert a scroll input and its accumulated force into a signed line
+    /// delta. Rapid same-direction inputs multiply the base step; pausing or
+    /// reversing direction resets the multiplier. A continuous gesture is also
+    /// capped to 1.5 viewport heights times scroll_speed, and each call can be
+    /// limited to `max_amount` rows (one rendered frame) so fast input cannot
+    /// jump more than a couple of terminal rows at a time.
+    fn scroll_delta(
+        &mut self,
+        direction: i32,
+        base: u16,
+        viewport_height: u16,
+        max_amount: u16,
+    ) -> i32 {
+        if direction == 0 || base == 0 {
+            return 0;
+        }
+        let step_direction = direction.signum();
+        let now = Instant::now();
+        let rapid_same_direction = self.last_scroll_direction == step_direction
+            && self
+                .last_scroll_at
+                .is_some_and(|last| now.saturating_duration_since(last) <= SCROLL_FORCE_WINDOW);
+        let continuous_gesture = rapid_same_direction
+            && self.scroll_gesture_started.is_some_and(|started| {
+                now.saturating_duration_since(started) <= SCROLL_SWIPE_WINDOW
+            });
+        if continuous_gesture {
+            self.scroll_force = self.scroll_force.saturating_add(1).min(MAX_SCROLL_FORCE);
+        } else {
+            self.scroll_force = 1;
+            self.scroll_gesture_started = Some(now);
+            self.scroll_gesture_used = 0;
+            self.scroll_remainder = 0.0;
+        }
+        self.last_scroll_at = Some(now);
+        self.last_scroll_direction = step_direction;
+
+        let speed = self.dialog.scroll_speed;
+        let viewport = f64::from(viewport_height.max(1));
+        let budget = (viewport * f64::from(SCROLL_SWIPE_NUMERATOR)
+            / f64::from(SCROLL_SWIPE_DENOMINATOR)
+            * speed)
+            .floor()
+            .clamp(1.0, f64::from(u16::MAX)) as u16;
+        let remaining = budget.saturating_sub(self.scroll_gesture_used);
+        let scaled = f64::from(base) * f64::from(self.scroll_force) * speed + self.scroll_remainder;
+        let proposed = (scaled + 1e-9).floor().max(0.0);
+        let limit = remaining.min(max_amount);
+        let amount = (proposed.min(f64::from(limit)) as u16).min(limit);
+        if remaining == 0 || proposed > f64::from(remaining) {
+            self.scroll_remainder = 0.0;
+        } else {
+            self.scroll_remainder = (scaled - proposed).max(0.0);
+        }
+        self.scroll_gesture_used = self.scroll_gesture_used.saturating_add(amount);
+        if amount == 0 {
+            return 0;
+        }
+        step_direction.saturating_mul(i32::from(amount))
     }
 
     fn scroll_page(&mut self, direction: i32) {
-        self.scroll_by(direction.saturating_mul(i32::from(self.scroll_step)));
+        let viewport_height = self.content_height;
+        let delta = self.scroll_delta(direction, self.scroll_step, viewport_height, u16::MAX);
+        self.scroll_by(delta);
     }
 
-    fn scroll_container(&mut self, id: &str, direction: i32) {
+    /// Apply a signed row delta to a local scroll container and report whether
+    /// its offset actually changed.
+    fn scroll_container(&mut self, id: &str, delta: i32) -> bool {
         self.active_scroll_container = Some(id.to_owned());
         let max_scroll = self.scroll_containers.get(id).map_or(u16::MAX, |info| {
             info.content_height.saturating_sub(info.viewport.height)
         });
         let offset = self.container_scroll.entry(id.to_owned()).or_default();
-        if direction < 0 {
-            *offset = offset.saturating_sub(direction.unsigned_abs() as u16);
+        let before = *offset;
+        let amount = delta.unsigned_abs().min(u32::from(u16::MAX)) as u16;
+        if delta < 0 {
+            *offset = offset.saturating_sub(amount);
         } else {
-            *offset = offset.saturating_add(direction as u16);
+            *offset = offset.saturating_add(amount);
         }
         *offset = (*offset).min(max_scroll);
         self.manual_scroll = false;
+        *offset != before
     }
 
     fn scroll_focused_box(&mut self, direction: i32) -> bool {
@@ -1189,10 +1328,12 @@ impl App {
             };
             found
         };
-        self.scroll_container(
-            &box_id,
-            direction.saturating_mul(i32::from(self.scroll_step)),
-        );
+        let viewport_height = self
+            .scroll_containers
+            .get(&box_id)
+            .map_or(0, |info| info.viewport.height);
+        let delta = self.scroll_delta(direction, self.scroll_step, viewport_height, u16::MAX);
+        self.scroll_container(&box_id, delta);
         true
     }
 
@@ -1739,6 +1880,12 @@ impl App {
         self.focus = 0;
         self.scroll = 0;
         self.manual_scroll = false;
+        self.scroll_force = 0;
+        self.last_scroll_at = None;
+        self.last_scroll_direction = 0;
+        self.scroll_gesture_started = None;
+        self.scroll_gesture_used = 0;
+        self.scroll_remainder = 0.0;
         self.slider_edit = None;
         self.visible_options.clear();
         self.last_slider_click = None;
@@ -3603,6 +3750,78 @@ mod tests {
             app.state("level").map(ControlState::to_json),
             Some(Value::from(100))
         );
+    }
+
+    #[test]
+    fn rapid_scroll_is_frame_limited_and_swipe_distance_is_capped() {
+        let mut app = test_app();
+        app.dialog.scroll_speed = 1.0;
+        app.scroll_containers.insert(
+            "panel".to_owned(),
+            ScrollContainerInfo {
+                parent: None,
+                viewport: Rect::new(0, 0, 10, 20),
+                content_height: 400,
+            },
+        );
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 10, 20),
+            target: MouseTarget::ScrollBox("panel".to_owned()),
+        });
+        // At 1x baseline speed each wheel frame moves at most 2 rows; the
+        // whole swipe is capped at 1.5 * 20 = 30 rows.
+        for expected in (2..=30).step_by(2) {
+            assert!(app.handle_scroll(1, 0, 1));
+            let offset = app.container_scroll.get("panel").copied().unwrap_or(0);
+            assert_eq!(offset, expected);
+        }
+        assert!(!app.handle_scroll(1, 0, 1));
+        assert_eq!(app.container_scroll.get("panel"), Some(&30));
+        // Reversing starts a fresh gesture from the capped offset.
+        assert!(app.handle_scroll(1, 0, -1));
+        assert_eq!(app.container_scroll.get("panel"), Some(&28));
+    }
+
+    #[test]
+    fn scroll_speed_scales_distance_and_each_frame_moves_at_most_two_rows() {
+        let mut app = test_app();
+        // test_app uses the default 0.7x scroll speed.
+        assert!((app.dialog.scroll_speed - 0.7).abs() < f64::EPSILON);
+        app.scroll_containers.insert(
+            "panel".to_owned(),
+            ScrollContainerInfo {
+                parent: None,
+                viewport: Rect::new(0, 0, 10, 20),
+                content_height: 400,
+            },
+        );
+        app.mouse_regions.push(MouseRegion {
+            area: Rect::new(0, 0, 10, 20),
+            target: MouseTarget::ScrollBox("panel".to_owned()),
+        });
+        assert!(app.handle_scroll(1, 0, 1));
+        assert_eq!(app.container_scroll.get("panel"), Some(&1));
+        assert!(app.handle_scroll(1, 0, 1));
+        assert_eq!(app.container_scroll.get("panel"), Some(&3));
+        assert!(app.handle_scroll(1, 0, 1));
+        assert_eq!(app.container_scroll.get("panel"), Some(&5));
+        for _ in 0..20 {
+            app.handle_scroll(1, 0, 1);
+        }
+        // 1.5 * 20 * 0.7 = 21 rows for the whole swipe, still at most two rows
+        // per rendered frame.
+        assert_eq!(app.container_scroll.get("panel"), Some(&21));
+        assert!(app.handle_scroll(1, 0, -1));
+        assert_eq!(app.container_scroll.get("panel"), Some(&20));
+
+        // Even a very high configured speed is capped to two rows per call.
+        app.dialog.scroll_speed = 100.0;
+        app.container_scroll.insert("panel".to_owned(), 0);
+        app.last_scroll_direction = 0;
+        app.last_scroll_at = None;
+        app.scroll_gesture_started = None;
+        assert!(app.handle_scroll(1, 0, 1));
+        assert_eq!(app.container_scroll.get("panel"), Some(&2));
     }
 
     #[test]

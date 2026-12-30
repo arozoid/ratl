@@ -7,10 +7,12 @@ mod model;
 mod ratml;
 mod ui;
 
+use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
@@ -224,38 +226,109 @@ fn run_tui(dialog: Dialog) -> Result<Outcome> {
 
     let mut app = App::new(dialog).map_err(anyhow::Error::msg)?;
     let mut session = TerminalSession::new()?;
+    let mut pending_scrolls: VecDeque<(u16, u16, i32)> = VecDeque::new();
+    let mut next_scroll_frame = Instant::now();
+    let mut redraw = true;
 
     loop {
-        session.terminal.draw(|frame| ui::draw(frame, &mut app))?;
-        match event::read().context("failed to read terminal input")? {
-            Event::Key(key) if key.kind != KeyEventKind::Release => match app.handle_key(key) {
-                KeyAction::Continue => {}
-                KeyAction::Finish(outcome) => return Ok(outcome),
-            },
-            Event::Mouse(mouse) => {
-                let click_button = match mouse.kind {
-                    MouseEventKind::Down(MouseButton::Left) => Some(MouseButton::Left),
-                    MouseEventKind::Down(MouseButton::Right) => Some(MouseButton::Right),
-                    MouseEventKind::ScrollUp => {
-                        app.handle_scroll(mouse.column, mouse.row, -1);
-                        None
+        if redraw {
+            session.terminal.draw(|frame| ui::draw(frame, &mut app))?;
+            redraw = false;
+        }
+
+        let scroll_ready = !pending_scrolls.is_empty() && Instant::now() >= next_scroll_frame;
+        if !scroll_ready {
+            if pending_scrolls.is_empty() {
+                let event = event::read().context("failed to read terminal input")?;
+                match process_terminal_event(event, &mut app, &mut pending_scrolls)? {
+                    InputOutcome::NoRedraw => {}
+                    InputOutcome::Redraw => redraw = true,
+                    InputOutcome::Finish(outcome) => return Ok(outcome),
+                }
+            } else {
+                // Wait for more input or the next animation frame, whichever
+                // arrives first.
+                let wait = next_scroll_frame.saturating_duration_since(Instant::now());
+                if event::poll(wait).context("failed to poll terminal input")? {
+                    let event = event::read().context("failed to read terminal input")?;
+                    match process_terminal_event(event, &mut app, &mut pending_scrolls)? {
+                        InputOutcome::NoRedraw => {}
+                        InputOutcome::Redraw => redraw = true,
+                        InputOutcome::Finish(outcome) => return Ok(outcome),
                     }
-                    MouseEventKind::ScrollDown => {
-                        app.handle_scroll(mouse.column, mouse.row, 1);
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(button) = click_button
-                    && let KeyAction::Finish(outcome) =
-                        app.handle_mouse(mouse.column, mouse.row, button)
-                {
-                    return Ok(outcome);
                 }
             }
-            Event::Resize(_, _) => {}
-            _ => {}
+            // Drain already-queued input once per frame so fast key repeat and
+            // wheel bursts don't make the UI paint every intermediate event.
+            while event::poll(Duration::ZERO).context("failed to poll terminal input")? {
+                let event = event::read().context("failed to read terminal input")?;
+                match process_terminal_event(event, &mut app, &mut pending_scrolls)? {
+                    InputOutcome::NoRedraw => {}
+                    InputOutcome::Redraw => redraw = true,
+                    InputOutcome::Finish(outcome) => return Ok(outcome),
+                }
+            }
         }
+
+        if !pending_scrolls.is_empty() && Instant::now() >= next_scroll_frame {
+            // One wheel input per rendered frame. App::handle_scroll caps that
+            // frame to SCROLL_FRAME_MAX_LINES rows, so a queued swipe plays out
+            // as a smooth animation instead of jumping several screens.
+            while let Some((column, row, direction)) = pending_scrolls.pop_front() {
+                if app.handle_scroll(column, row, direction) {
+                    redraw = true;
+                    next_scroll_frame = Instant::now() + SCROLL_FRAME_INTERVAL;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Minimum time between animated scroll frames, about 60 frames per second.
+const SCROLL_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+enum InputOutcome {
+    NoRedraw,
+    Redraw,
+    Finish(Outcome),
+}
+
+fn process_terminal_event(
+    event: Event,
+    app: &mut App,
+    pending_scrolls: &mut VecDeque<(u16, u16, i32)>,
+) -> Result<InputOutcome> {
+    match event {
+        Event::Key(key) if key.kind != KeyEventKind::Release => match app.handle_key(key) {
+            KeyAction::Continue => Ok(InputOutcome::Redraw),
+            KeyAction::Finish(outcome) => Ok(InputOutcome::Finish(outcome)),
+        },
+        Event::Key(_) => Ok(InputOutcome::NoRedraw),
+        Event::Mouse(mouse) => {
+            let click_button = match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => Some(MouseButton::Left),
+                MouseEventKind::Down(MouseButton::Right) => Some(MouseButton::Right),
+                MouseEventKind::ScrollUp => {
+                    pending_scrolls.push_back((mouse.column, mouse.row, -1));
+                    return Ok(InputOutcome::NoRedraw);
+                }
+                MouseEventKind::ScrollDown => {
+                    pending_scrolls.push_back((mouse.column, mouse.row, 1));
+                    return Ok(InputOutcome::NoRedraw);
+                }
+                _ => None,
+            };
+            if let Some(button) = click_button
+                && let KeyAction::Finish(outcome) =
+                    app.handle_mouse(mouse.column, mouse.row, button)
+            {
+                return Ok(InputOutcome::Finish(outcome));
+            }
+            Ok(InputOutcome::Redraw)
+        }
+        Event::Resize(_, _) => Ok(InputOutcome::Redraw),
+        _ => Ok(InputOutcome::NoRedraw),
     }
 }
 

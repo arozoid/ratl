@@ -1,11 +1,13 @@
 //! Rendering and layout for declarative dialogs.
 
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use image::RgbaImage;
 use image::imageops::{self, FilterType};
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, Cell as BufferCell};
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -20,13 +22,34 @@ use crate::graphs;
 use crate::markup;
 use crate::model::{
     Align, BorderStyle, ButtonKind, CrossAlign, Dimension, Direction, Element, ImageFit, Justify,
-    SearchMode, Spacing, StyleSpec, TableBorders, TextKind, VerticalAlign,
+    SearchMode, Spacing, SpacingSides, StyleSpec, TableBorders, TextKind, VerticalAlign,
 };
 
 /// A select shows a scrolling window instead of the whole list. Eight options
 /// fits the settings dialogs comfortably and still makes it obvious that there
 /// is more than the current value.
 const SELECT_VISIBLE_OPTIONS: usize = 8;
+
+thread_local! {
+    /// Rendered content buffers for local scroll containers, reused across
+    /// frames. Only the visible viewport slice is reset before each draw.
+    static SCROLL_BUFFERS: RefCell<HashMap<String, Buffer>> = RefCell::new(HashMap::new());
+    /// Memoization for element heights. Layout passes measure the same
+    /// elements repeatedly (natural height, positioning, metadata, painting).
+    static HEIGHT_CACHE: RefCell<Option<HashMap<(usize, u16), u16>>> = const { RefCell::new(None) };
+    /// Set when the current draw measured filtered/cloned elements, whose
+    /// addresses must not persist into later frames.
+    static HEIGHT_CACHE_DISCARD: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_height_cache() {
+    HEIGHT_CACHE_DISCARD.with(|discard| discard.set(true));
+    HEIGHT_CACHE.with(|cache| {
+        if let Some(entries) = cache.borrow_mut().as_mut() {
+            entries.clear();
+        }
+    });
+}
 
 fn select_limit(max_items: Option<u16>) -> usize {
     max_items.unwrap_or(SELECT_VISIBLE_OPTIONS as u16).max(1) as usize
@@ -35,6 +58,21 @@ fn select_limit(max_items: Option<u16>) -> usize {
 const TABLE_VISIBLE_ROWS: usize = 10;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    let cache = std::mem::take(&mut app.height_cache);
+    HEIGHT_CACHE.with(|slot| {
+        *slot.borrow_mut() = Some(cache);
+    });
+    HEIGHT_CACHE_DISCARD.with(|discard| discard.set(false));
+    draw_inner(frame, app);
+    let cache = HEIGHT_CACHE.with(|slot| slot.borrow_mut().take().unwrap_or_default());
+    app.height_cache = if HEIGHT_CACHE_DISCARD.with(Cell::get) {
+        HashMap::new()
+    } else {
+        cache
+    };
+}
+
+fn draw_inner(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let theme = app.dialog.theme.clone();
     frame.buffer_mut().set_style(area, theme.base());
@@ -68,32 +106,45 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         0
     };
-    let content_width = width
+    let mut content_width = width
         .saturating_sub(frame_width)
         .saturating_sub(padding.saturating_mul(2))
         .max(1);
+    let scrollbar_gutter = app.dialog.scrollbar && content_width > 1;
+    if scrollbar_gutter {
+        content_width -= 1;
+    }
     let mut prefiltered_options = HashMap::new();
-    let filtered_children = apply_select_searches(
-        &apply_text_filters(
-            &visible_elements(&app.dialog.children, app, content_width),
-            app,
-            &mut prefiltered_options,
-        ),
-        app,
-        &mut prefiltered_options,
-    );
-    app.sync_filtered_selections(&prefiltered_options);
+    let visible = visible_elements(&app.dialog.children, app, content_width);
+    let filtered = apply_text_filters(&visible, app, &mut prefiltered_options);
+    let filtered_children = apply_select_searches(&filtered, app, &mut prefiltered_options);
+    let sync_needed = app.filter_sync_needed(&prefiltered_options);
+    if !matches!(&visible, Cow::Borrowed(_))
+        || !matches!(&filtered, Cow::Borrowed(_))
+        || !matches!(&filtered_children, Cow::Borrowed(_))
+        || sync_needed
+    {
+        clear_height_cache();
+    }
+    let synced_children;
+    let filtered_children: &[Element] = if sync_needed {
+        synced_children = filtered_children.into_owned();
+        app.sync_filtered_selections(&prefiltered_options);
+        &synced_children
+    } else {
+        &filtered_children
+    };
 
     // Top-level footers are pinned to the terminal edges outside the dialog
     // card, just like in boundless mode. Other children stay in the card.
-    let mut top_footers = Vec::new();
-    let mut bottom_footers = Vec::new();
+    let mut top_footers: Vec<&Element> = Vec::new();
+    let mut bottom_footers: Vec<&Element> = Vec::new();
     let mut visible_children = Vec::new();
-    for child in &filtered_children {
+    for child in filtered_children.iter() {
         match child {
             Element::Footer { position, .. } => match position {
-                crate::model::FooterPosition::Top => top_footers.push(child.clone()),
-                crate::model::FooterPosition::Bottom => bottom_footers.push(child.clone()),
+                crate::model::FooterPosition::Top => top_footers.push(child),
+                crate::model::FooterPosition::Bottom => bottom_footers.push(child),
             },
             other => visible_children.push(other.clone()),
         }
@@ -209,6 +260,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         scroll_containers: HashMap::new(),
         current_scroll_parent: None,
         inherited_base: theme.base(),
+        clip: None,
     };
     render_children(
         &mut context,
@@ -265,6 +317,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             for column in 0..view_width {
                 let cell = content_buffer[(column, source_y)].clone();
                 frame.buffer_mut()[(content_area.x + column, content_area.y + row)] = cell;
+            }
+        }
+        if scrollbar_gutter {
+            let gutter = Rect::new(
+                content_area.x.saturating_add(content_width),
+                content_area.y,
+                1,
+                content_height,
+            );
+            frame.buffer_mut().set_style(gutter, theme.base());
+            if max_scroll > 0 {
+                draw_scrollbar(
+                    frame.buffer_mut(),
+                    gutter,
+                    final_scroll,
+                    natural_height,
+                    theme.muted(),
+                    theme.accent(),
+                );
             }
         }
     }
@@ -424,12 +495,13 @@ fn first_inline_button_index(children: &[Element]) -> Option<usize> {
 fn render_pinned_footers(
     context: &mut RenderContext<'_>,
     area: Rect,
-    top_footers: &[Element],
-    bottom_footers: &[Element],
+    top_footers: &[&Element],
+    bottom_footers: &[&Element],
     buffer: &mut Buffer,
 ) {
     let mut top_y = area.y;
     for footer in top_footers {
+        let footer = *footer;
         let height = element_height(footer, area.width);
         if height == 0 {
             continue;
@@ -444,6 +516,7 @@ fn render_pinned_footers(
     }
     let mut bottom_edge = area.bottom();
     for footer in bottom_footers.iter().rev() {
+        let footer = *footer;
         let height = element_height(footer, area.width);
         if height == 0 {
             continue;
@@ -470,28 +543,37 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
     Clear.render(area, frame.buffer_mut());
 
     let mut prefiltered_options = HashMap::new();
-    let visible_children = apply_select_searches(
-        &apply_text_filters(
-            &visible_elements(&app.dialog.children, app, area.width),
-            app,
-            &mut prefiltered_options,
-        ),
-        app,
-        &mut prefiltered_options,
-    );
-    app.sync_filtered_selections(&prefiltered_options);
+    let visible = visible_elements(&app.dialog.children, app, area.width);
+    let filtered = apply_text_filters(&visible, app, &mut prefiltered_options);
+    let visible_children = apply_select_searches(&filtered, app, &mut prefiltered_options);
+    let sync_needed = app.filter_sync_needed(&prefiltered_options);
+    if !matches!(&visible, Cow::Borrowed(_))
+        || !matches!(&filtered, Cow::Borrowed(_))
+        || !matches!(&visible_children, Cow::Borrowed(_))
+        || sync_needed
+    {
+        clear_height_cache();
+    }
+    let synced_children;
+    let visible_children: &[Element] = if sync_needed {
+        synced_children = visible_children.into_owned();
+        app.sync_filtered_selections(&prefiltered_options);
+        &synced_children
+    } else {
+        &visible_children
+    };
 
-    let mut top_footers = Vec::new();
-    let mut bottom_footers = Vec::new();
+    let mut top_footers: Vec<&Element> = Vec::new();
+    let mut bottom_footers: Vec<&Element> = Vec::new();
     let mut flow = Vec::new();
-    let mut layouts = Vec::new();
-    for child in &visible_children {
+    let mut layouts: Vec<&Element> = Vec::new();
+    for child in visible_children.iter() {
         match child {
             Element::Footer { position, .. } => match position {
-                crate::model::FooterPosition::Top => top_footers.push(child.clone()),
-                crate::model::FooterPosition::Bottom => bottom_footers.push(child.clone()),
+                crate::model::FooterPosition::Top => top_footers.push(child),
+                crate::model::FooterPosition::Bottom => bottom_footers.push(child),
             },
-            Element::Layout { .. } => layouts.push(child.clone()),
+            Element::Layout { .. } => layouts.push(child),
             other => flow.push(other.clone()),
         }
     }
@@ -601,6 +683,7 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
         scroll_containers: HashMap::new(),
         current_scroll_parent: None,
         inherited_base: base_style,
+        clip: None,
     };
     if !flow.is_empty() && canvas.width > 0 && canvas.height > 0 {
         render_children(
@@ -616,7 +699,7 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
         if *index >= layouts.len() || rect.width == 0 || rect.height == 0 {
             continue;
         }
-        render_element(&mut context, &layouts[*index], *rect, &mut content_buffer);
+        render_element(&mut context, layouts[*index], *rect, &mut content_buffer);
     }
     let content_mouse_regions = context.mouse_regions.len();
 
@@ -721,6 +804,23 @@ fn draw_boundless(frame: &mut Frame, app: &mut App) {
                 let cell = content_buffer[(column, source_y)].clone();
                 frame.buffer_mut()[(canvas.x + column, canvas.y + row)] = cell;
             }
+        }
+        if app.dialog.scrollbar && content_height > canvas.height {
+            let track_style = app.dialog.theme.muted();
+            let thumb_style = app.dialog.theme.accent();
+            draw_scrollbar(
+                frame.buffer_mut(),
+                Rect::new(
+                    canvas.x.saturating_add(canvas.width.saturating_sub(1)),
+                    canvas.y,
+                    1,
+                    canvas.height,
+                ),
+                scroll,
+                content_height,
+                track_style,
+                thumb_style,
+            );
         }
     }
 
@@ -900,6 +1000,7 @@ fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec
         scroll_containers: HashMap::new(),
         current_scroll_parent: None,
         inherited_base: app.dialog.theme.base(),
+        clip: None,
     };
     render_children(
         &mut popup_ctx,
@@ -938,7 +1039,10 @@ fn draw_dropdown_popup(frame: &mut Frame, app: &mut App, mouse_regions: &mut Vec
     }
 }
 
-fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element> {
+fn visible_elements<'a>(elements: &'a [Element], app: &App, width: u16) -> Cow<'a, [Element]> {
+    if !needs_visibility_filter(elements, app) {
+        return Cow::Borrowed(elements);
+    }
     let mut result = Vec::new();
     for element in elements {
         match element {
@@ -971,7 +1075,7 @@ fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element>
                     ..
                 } = &mut cloned
                 {
-                    *cloned_children = visible_elements(children, app, width);
+                    *cloned_children = visible_elements(children, app, width).into_owned();
                 }
                 result.push(cloned);
             }
@@ -991,7 +1095,7 @@ fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element>
                     | Element::Grid {
                         children: cloned_children,
                         ..
-                    } => *cloned_children = visible_elements(children, app, width),
+                    } => *cloned_children = visible_elements(children, app, width).into_owned(),
                     _ => unreachable!(),
                 }
                 result.push(cloned);
@@ -1044,7 +1148,7 @@ fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element>
                         ..
                     } = &mut cloned
                     {
-                        *cloned_children = visible_elements(children, app, width);
+                        *cloned_children = visible_elements(children, app, width).into_owned();
                     }
                     result.push(cloned);
                 }
@@ -1056,16 +1160,100 @@ fn visible_elements(elements: &[Element], app: &App, width: u16) -> Vec<Element>
                     ..
                 } = &mut cloned
                 {
-                    *cloned_children = visible_elements(children, app, width);
+                    *cloned_children = visible_elements(children, app, width).into_owned();
                 }
                 result.push(cloned);
             }
             _ => result.push(element.clone()),
         }
     }
-    result
+    Cow::Owned(result)
 }
 
+fn needs_visibility_filter(elements: &[Element], app: &App) -> bool {
+    for element in elements {
+        match element {
+            Element::Box {
+                meta,
+                visibility,
+                children,
+                ..
+            } => {
+                if *visibility != crate::model::Visibility::Visible
+                    || meta
+                        .visible_when
+                        .as_deref()
+                        .is_some_and(|condition| !app.condition_matches(condition))
+                    || needs_visibility_filter(children, app)
+                {
+                    return true;
+                }
+            }
+            Element::Layout { meta, children, .. } => {
+                if meta
+                    .visible_when
+                    .as_deref()
+                    .is_some_and(|condition| !app.condition_matches(condition))
+                    || needs_visibility_filter(children, app)
+                {
+                    return true;
+                }
+            }
+            Element::Row { children, .. }
+            | Element::Column { children, .. }
+            | Element::Grid { children, .. }
+            | Element::Footer { children, .. } => {
+                if needs_visibility_filter(children, app) {
+                    return true;
+                }
+            }
+            Element::Text {
+                id,
+                kind: TextKind::Date,
+                rows,
+                meta,
+                ..
+            } => {
+                let wanted = if app.open_date.as_deref() == Some(id.as_str()) {
+                    8
+                } else {
+                    1
+                };
+                if *rows != wanted
+                    || meta
+                        .visible_when
+                        .as_deref()
+                        .is_some_and(|condition| !app.condition_matches(condition))
+                {
+                    return true;
+                }
+            }
+            Element::Text { meta, .. }
+            | Element::Checkbox { meta, .. }
+            | Element::Radio { meta, .. }
+            | Element::Select { meta, .. }
+            | Element::Table { meta, .. }
+            | Element::Slider { meta, .. } => {
+                if meta
+                    .visible_when
+                    .as_deref()
+                    .is_some_and(|condition| !app.condition_matches(condition))
+                {
+                    return true;
+                }
+            }
+            Element::Number { visible_when, .. }
+                if visible_when
+                    .as_deref()
+                    .is_some_and(|condition| !app.condition_matches(condition)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
 fn parse_date(value: &str) -> Option<(i32, i32, i32)> {
     let mut parts = value.split('-');
     let year = parts.next()?.parse().ok()?;
@@ -1405,13 +1593,19 @@ fn filter_search_element(
 /// Apply connected `text.filter = "<id>"` links across the element tree.
 /// Multiple filter inputs targeting the same control are combined by taking
 /// the first non-empty query (later inputs refine earlier ones).
-fn apply_text_filters(
-    elements: &[Element],
+fn apply_text_filters<'a>(
+    elements: &'a [Element],
     app: &App,
     visible: &mut HashMap<String, Vec<usize>>,
-) -> Vec<Element> {
+) -> Cow<'a, [Element]> {
     let mut filters: Vec<(String, Vec<String>, SearchMode)> = Vec::new();
     collect_filter_inputs(elements, app, &mut filters);
+    if !filters
+        .iter()
+        .any(|(_, queries, mode)| *mode != SearchMode::None && !lower_queries(queries).is_empty())
+    {
+        return Cow::Borrowed(elements);
+    }
     let mut current = elements.to_vec();
     for (target, queries, mode) in filters {
         if lower_queries(&queries).is_empty() || mode == SearchMode::None {
@@ -1419,46 +1613,72 @@ fn apply_text_filters(
         }
         current = apply_one_filter(&current, &target, &queries, mode, visible);
     }
-    current
+    Cow::Owned(current)
 }
-
 /// Apply each searchable select's own inline `__ratl_search_<id>` query to its
 /// options, keeping the search input visible even when nothing matches.
-fn apply_select_searches(
-    elements: &[Element],
+fn apply_select_searches<'a>(
+    elements: &'a [Element],
     app: &App,
     visible: &mut HashMap<String, Vec<usize>>,
-) -> Vec<Element> {
-    elements
-        .iter()
-        .map(|element| {
-            let mut cloned = element.clone();
-            if let Element::Select {
-                id,
-                search,
-                dropdown,
-                ..
-            } = &cloned
-                && !*dropdown
-                && *search != SearchMode::None
-            {
-                let query = match app.state(&format!("__ratl_search_{id}")) {
-                    Some(ControlState::Text { value, .. }) => value.clone(),
-                    _ => String::new(),
-                };
-                if !query.trim().is_empty() {
-                    cloned = filter_search_element(&cloned, &[query], *search, visible)
-                        .unwrap_or_else(|| empty_filter_shell(&cloned));
+) -> Cow<'a, [Element]> {
+    if !has_active_select_search(elements, app) {
+        return Cow::Borrowed(elements);
+    }
+    Cow::Owned(
+        elements
+            .iter()
+            .map(|element| {
+                let mut cloned = element.clone();
+                if let Element::Select {
+                    id,
+                    search,
+                    dropdown,
+                    ..
+                } = &cloned
+                    && !*dropdown
+                    && *search != SearchMode::None
+                {
+                    let query = match app.state(&format!("__ratl_search_{id}")) {
+                        Some(ControlState::Text { value, .. }) => value.clone(),
+                        _ => String::new(),
+                    };
+                    if !query.trim().is_empty() {
+                        cloned = filter_search_element(&cloned, &[query], *search, visible)
+                            .unwrap_or_else(|| empty_filter_shell(&cloned));
+                    }
                 }
-            }
-            if let Some(children) = cloned.children_mut() {
-                *children = apply_select_searches(children, app, visible);
-            }
-            cloned
-        })
-        .collect()
+                if let Some(children) = cloned.children_mut() {
+                    *children = apply_select_searches(children, app, visible).into_owned();
+                }
+                cloned
+            })
+            .collect(),
+    )
 }
 
+fn has_active_select_search(elements: &[Element], app: &App) -> bool {
+    elements.iter().any(|element| {
+        if let Element::Select {
+            id,
+            search,
+            dropdown: false,
+            ..
+        } = element
+            && *search != SearchMode::None
+            && app
+                .state(&format!("__ratl_search_{id}"))
+                .is_some_and(|state| {
+                    matches!(state, ControlState::Text { value, .. } if !value.trim().is_empty())
+                })
+        {
+            return true;
+        }
+        element
+            .children()
+            .is_some_and(|children| has_active_select_search(children, app))
+    })
+}
 fn collect_filter_inputs(
     elements: &[Element],
     app: &App,
@@ -1777,6 +1997,29 @@ struct RenderContext<'a> {
     /// Base style of the nearest enclosing panel, so nested containers and
     /// filled elements inherit panel backgrounds unless they override them.
     inherited_base: Style,
+    /// Visible paint window in the current buffer's coordinate space. Elements
+    /// outside it still record layout metadata (scroll targets, focus rects)
+    /// but skip expensive painting.
+    clip: Option<Rect>,
+}
+
+impl RenderContext<'_> {
+    fn can_paint(&self, area: Rect) -> bool {
+        if area.width == 0 || area.height == 0 {
+            return false;
+        }
+        self.clip.is_none_or(|clip| {
+            let visible = clip.intersection(area);
+            visible.width > 0 && visible.height > 0
+        })
+    }
+
+    fn paint_area(&self, area: Rect) -> Rect {
+        match self.clip {
+            Some(clip) => clip.intersection(area),
+            None => area,
+        }
+    }
 }
 
 fn render_children(
@@ -1803,12 +2046,10 @@ fn render_children(
                     break;
                 }
                 let height = height.min(remaining);
-                render_element(
-                    context,
-                    child,
-                    Rect::new(area.x, y, area.width, height),
-                    buffer,
-                );
+                let rect = Rect::new(area.x, y, area.width, height);
+                if context.can_paint(rect) || subtree_has_metadata(child) {
+                    render_element(context, child, rect, buffer);
+                }
                 y = y.saturating_add(height).saturating_add(gap);
             }
         }
@@ -1819,15 +2060,64 @@ fn render_children(
                 if width == 0 {
                     continue;
                 }
-                render_element(
-                    context,
-                    child,
-                    Rect::new(x, area.y, width, area.height),
-                    buffer,
-                );
+                let rect = Rect::new(x, area.y, width, area.height);
+                if context.can_paint(rect) || subtree_has_metadata(child) {
+                    render_element(context, child, rect, buffer);
+                }
                 x = x.saturating_add(width).saturating_add(gap);
             }
         }
+    }
+}
+
+fn reset_buffer_viewport(buffer: &mut Buffer, viewport: Rect, base_style: Style) {
+    let width = usize::from(buffer.area.width);
+    if width == 0 {
+        return;
+    }
+    for y in viewport.top()..viewport.bottom() {
+        let start = usize::from(y) * width + usize::from(viewport.left());
+        let end = start + usize::from(viewport.width);
+        for cell in &mut buffer.content[start..end] {
+            *cell = BufferCell::EMPTY;
+        }
+    }
+    buffer.set_style(viewport, base_style);
+}
+
+const SCROLLBAR_TRACK: &str = "│";
+const SCROLLBAR_THUMB: &str = "█";
+
+fn draw_scrollbar(
+    buffer: &mut Buffer,
+    area: Rect,
+    offset: u16,
+    content_height: u16,
+    track_style: Style,
+    thumb_style: Style,
+) {
+    if area.width == 0 || area.height == 0 || content_height <= area.height {
+        return;
+    }
+    let viewport = area.height;
+    let max_scroll = content_height - viewport;
+    let thumb_len = ((u32::from(viewport) * u32::from(viewport)) / u32::from(content_height))
+        .clamp(1, u32::from(viewport)) as u16;
+    let track_span = viewport - thumb_len;
+    let thumb_start = if max_scroll == 0 {
+        0
+    } else {
+        ((u32::from(offset.min(max_scroll)) * u32::from(track_span) + u32::from(max_scroll) / 2)
+            / u32::from(max_scroll)) as u16
+    };
+    for row in 0..viewport {
+        let thumb = row >= thumb_start && row < thumb_start.saturating_add(thumb_len);
+        let (symbol, style) = if thumb {
+            (SCROLLBAR_THUMB, thumb_style)
+        } else {
+            (SCROLLBAR_TRACK, track_style)
+        };
+        buffer.set_stringn(area.x, area.y.saturating_add(row), symbol, 1, style);
     }
 }
 
@@ -1845,7 +2135,15 @@ fn render_scroll_children(
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let natural_height = children_height(children, area.width, direction, gap).max(area.height);
+    let mut content_width = area.width;
+    let mut natural_height = children_height(children, content_width, direction, gap);
+    let show_scrollbar =
+        context.app.dialog.scrollbar && area.width > 1 && natural_height > area.height;
+    if show_scrollbar {
+        content_width -= 1;
+        natural_height = children_height(children, content_width, direction, gap);
+    }
+    let natural_height = natural_height.max(area.height);
     let max_scroll = natural_height.saturating_sub(area.height);
     let offset = context
         .app
@@ -1863,42 +2161,84 @@ fn render_scroll_children(
             content_height: natural_height,
         },
     );
+    let parent_visible = context.can_paint(area);
+    let previous_clip = context.clip;
     context.current_scroll_parent = Some(id.to_owned());
-    let mut local = Buffer::empty(Rect::new(0, 0, area.width, natural_height));
-    local.set_style(local.area, base_style);
     let region_start = context.mouse_regions.len();
     let focus_before: std::collections::HashSet<String> =
         context.focus_rects.keys().cloned().collect();
-    render_children(context, children, local.area, direction, gap, &mut local);
-    context.current_scroll_parent = parent;
-    for row in 0..area.height {
-        let source_y = row.saturating_add(offset);
-        if source_y >= local.area.height {
-            break;
+    let local_area = Rect::new(0, 0, content_width, natural_height);
+    if parent_visible {
+        let viewport = Rect::new(
+            0,
+            offset,
+            content_width,
+            area.height.min(natural_height.saturating_sub(offset)),
+        );
+        let mut local = SCROLL_BUFFERS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            match cache.remove(id) {
+                Some(buffer) if buffer.area == local_area => buffer,
+                _ => Buffer::empty(local_area),
+            }
+        });
+        reset_buffer_viewport(&mut local, viewport, base_style);
+        context.clip = Some(viewport);
+        render_children(context, children, local_area, direction, gap, &mut local);
+        context.clip = previous_clip;
+        context.current_scroll_parent = parent;
+        for row in 0..area.height {
+            let source_y = row.saturating_add(offset);
+            if source_y >= local.area.height {
+                break;
+            }
+            for column in 0..content_width {
+                buffer[(area.x + column, area.y + row)] = local[(column, source_y)].clone();
+            }
         }
-        for column in 0..area.width {
-            buffer[(area.x + column, area.y + row)] = local[(column, source_y)].clone();
-        }
-    }
-    let mut mapped = Vec::new();
-    for mut region in context.mouse_regions.drain(region_start..) {
-        let y = i32::from(area.y) + i32::from(region.area.y) - i32::from(offset);
-        let top = y.max(i32::from(area.y));
-        let bottom = (y + i32::from(region.area.height)).min(i32::from(area.bottom()));
-        let x = i32::from(area.x) + i32::from(region.area.x);
-        let left = x.max(i32::from(area.x));
-        let right = (x + i32::from(region.area.width)).min(i32::from(area.right()));
-        if top < bottom && left < right {
-            region.area = Rect::new(
-                left as u16,
-                top as u16,
-                (right - left) as u16,
-                (bottom - top) as u16,
+        if show_scrollbar {
+            let gutter = Rect::new(area.x.saturating_add(content_width), area.y, 1, area.height);
+            draw_scrollbar(
+                buffer,
+                gutter,
+                offset,
+                natural_height,
+                context.app.dialog.theme.muted(),
+                context.app.dialog.theme.accent(),
             );
-            mapped.push(region);
         }
+        SCROLL_BUFFERS.with(|cache| {
+            cache.borrow_mut().insert(id.to_owned(), local);
+        });
+        let mut mapped = Vec::new();
+        for mut region in context.mouse_regions.drain(region_start..) {
+            let y = i32::from(area.y) + i32::from(region.area.y) - i32::from(offset);
+            let top = y.max(i32::from(area.y));
+            let bottom = (y + i32::from(region.area.height)).min(i32::from(area.bottom()));
+            let x = i32::from(area.x) + i32::from(region.area.x);
+            let left = x.max(i32::from(area.x));
+            let right = (x + i32::from(region.area.width)).min(i32::from(area.right()));
+            if top < bottom && left < right {
+                region.area = Rect::new(
+                    left as u16,
+                    top as u16,
+                    (right - left) as u16,
+                    (bottom - top) as u16,
+                );
+                mapped.push(region);
+            }
+        }
+        context.mouse_regions.extend(mapped);
+    } else {
+        // The whole scrolled viewport is outside its parent's clip. Walk the
+        // children for metadata using local coordinates, but paint nothing.
+        let mut scratch = Buffer::empty(Rect::new(0, 0, 1, 1));
+        context.clip = Some(Rect::new(0, 0, 0, 0));
+        render_children(context, children, local_area, direction, gap, &mut scratch);
+        context.clip = previous_clip;
+        context.current_scroll_parent = parent;
+        context.mouse_regions.truncate(region_start);
     }
-    context.mouse_regions.extend(mapped);
     for (id, rect) in context.focus_rects.iter_mut() {
         if focus_before.contains(id) {
             continue;
@@ -2053,12 +2393,18 @@ fn render_layout(
         }
         block = block.title(Line::from(Span::styled(format!(" {title} "), title_style)));
     }
+    let paint = context.can_paint(area);
     let inner = if sides == Borders::NONE {
-        buffer.set_style(area, base);
+        if paint {
+            let visible = context.paint_area(area);
+            buffer.set_style(visible, base);
+        }
         area
     } else {
         let inner = block.inner(area);
-        block.render(area, buffer);
+        if paint {
+            block.render(area, buffer);
+        }
         inner
     };
     let inner = Rect::new(
@@ -2102,10 +2448,12 @@ fn render_layout(
         if *overflow == crate::model::Overflow::Scroll
             && let Some(id) = id
         {
-            context.mouse_regions.push(MouseRegion {
-                area: content,
-                target: MouseTarget::ScrollBox(id.clone()),
-            });
+            if context.can_paint(content) {
+                context.mouse_regions.push(MouseRegion {
+                    area: content,
+                    target: MouseTarget::ScrollBox(id.clone()),
+                });
+            }
             render_scroll_children(
                 context, id, children, content, *direction, *gap, base, buffer,
             );
@@ -2132,7 +2480,10 @@ fn render_layout(
             }
         }
     }
-    if let Some((buttons_area, _)) = buttons_area {
+    if let Some((buttons_area, _)) = buttons_area
+        && (context.can_paint(buttons_area) || context.app.menu.is_some())
+    {
+        let paint = context.can_paint(buttons_area);
         let buttons: Vec<crate::model::ButtonSpec> = button_indices
             .iter()
             .filter_map(|&index| context.app.dialog.buttons.get(index).cloned())
@@ -2147,16 +2498,18 @@ fn render_layout(
                     break;
                 }
                 let row = Rect::new(buttons_area.x, row_y, buttons_area.width, 1);
-                draw_buttons_inline(
-                    buffer,
-                    row,
-                    context.app,
-                    std::slice::from_ref(button),
-                    base_index + local_index,
-                    align,
-                    has_focus,
-                    &mut context.mouse_regions,
-                );
+                if paint {
+                    draw_buttons_inline(
+                        buffer,
+                        row,
+                        context.app,
+                        std::slice::from_ref(button),
+                        base_index + local_index,
+                        align,
+                        has_focus,
+                        &mut context.mouse_regions,
+                    );
+                }
                 if let Some(open) = context.app.menu.as_ref()
                     && open.button == base_index + local_index
                 {
@@ -2165,16 +2518,18 @@ fn render_layout(
                 }
             }
         } else {
-            draw_buttons_inline(
-                buffer,
-                buttons_area,
-                context.app,
-                &buttons,
-                base_index,
-                align,
-                has_focus,
-                &mut context.mouse_regions,
-            );
+            if paint {
+                draw_buttons_inline(
+                    buffer,
+                    buttons_area,
+                    context.app,
+                    &buttons,
+                    base_index,
+                    align,
+                    has_focus,
+                    &mut context.mouse_regions,
+                );
+            }
             if let Some(open) = context.app.menu.as_ref()
                 && open.button >= base_index
                 && open.button < base_index + buttons.len()
@@ -2249,8 +2604,9 @@ fn render_footer(
                 area.y
             }
         };
-        if sep_y < area.bottom() {
-            buffer.set_style(Rect::new(area.x, sep_y, area.width, 1), sep_style);
+        let separator_area = Rect::new(area.x, sep_y, area.width, 1);
+        if sep_y < area.bottom() && context.can_paint(separator_area) {
+            buffer.set_style(separator_area, sep_style);
             let line = context
                 .app
                 .dialog
@@ -2284,23 +2640,26 @@ fn render_footer(
             area.width,
             1,
         );
-        if row.y < area.bottom() {
+        let paint = context.can_paint(row);
+        if row.y < area.bottom() && (paint || context.app.menu.is_some()) {
             let buttons: Vec<crate::model::ButtonSpec> = button_indices
                 .iter()
                 .filter_map(|&index| context.app.dialog.buttons.get(index).cloned())
                 .collect();
             let base_index = button_indices.first().copied().unwrap_or(0);
             let has_focus = context.focused_control.is_none();
-            draw_buttons_inline(
-                buffer,
-                row,
-                context.app,
-                &buttons,
-                base_index,
-                alignment,
-                has_focus,
-                &mut context.mouse_regions,
-            );
+            if paint {
+                draw_buttons_inline(
+                    buffer,
+                    row,
+                    context.app,
+                    &buttons,
+                    base_index,
+                    alignment,
+                    has_focus,
+                    &mut context.mouse_regions,
+                );
+            }
             if let Some(open) = context.app.menu.as_ref()
                 && open.button >= base_index
                 && open.button < base_index + buttons.len()
@@ -2330,6 +2689,110 @@ fn render_plain_line(buffer: &mut Buffer, area: Rect, x: u16, y: u16, text: &str
     Paragraph::new(line).style(style).render(rect, buffer);
 }
 
+/// Whether an element or any descendant records navigation/focus/scroll
+/// metadata during a render pass. Offscreen subtrees without metadata can be
+/// skipped completely; their height still advances the layout cursor.
+fn subtree_has_metadata(element: &Element) -> bool {
+    if element.target_id().is_some() {
+        return true;
+    }
+    element
+        .children()
+        .is_some_and(|children| children.iter().any(subtree_has_metadata))
+}
+
+fn has_metadata_descendants(context: &RenderContext<'_>, element: &Element) -> bool {
+    match element {
+        Element::Layout {
+            id,
+            overflow,
+            children,
+            button_indices,
+            ..
+        } => {
+            (*overflow == crate::model::Overflow::Scroll && id.is_some())
+                || !button_indices.is_empty() && context.app.menu.is_some()
+                || children.iter().any(subtree_has_metadata)
+        }
+        Element::Box {
+            id,
+            overflow,
+            search,
+            children,
+            ..
+        } => {
+            (*overflow == crate::model::Overflow::Scroll && id.is_some())
+                || (*search != SearchMode::None && id.is_some())
+                || children.iter().any(subtree_has_metadata)
+        }
+        Element::Footer {
+            children,
+            button_indices,
+            ..
+        } => {
+            !button_indices.is_empty() && context.app.menu.is_some()
+                || children.iter().any(subtree_has_metadata)
+        }
+        Element::Row { children, .. }
+        | Element::Column { children, .. }
+        | Element::Grid { children, .. } => children.iter().any(subtree_has_metadata),
+        _ => false,
+    }
+}
+
+fn record_leaf_metadata(context: &mut RenderContext<'_>, element: &Element, area: Rect) {
+    match element {
+        Element::Checkbox { id, .. }
+        | Element::Radio { id, .. }
+        | Element::Text { id, .. }
+        | Element::Number { id, .. }
+        | Element::Slider { id, .. } => {
+            context.focus_rects.insert(id.clone(), area);
+        }
+        Element::Table {
+            id,
+            interactive: true,
+            border,
+            borders,
+            margin,
+            padding,
+            ..
+        } => {
+            let inner = table_inner_area(area, *border, *borders, margin.edges(), padding.edges());
+            context.focus_rects.insert(id.clone(), inner);
+        }
+        Element::Select {
+            id,
+            label,
+            search,
+            dropdown,
+            ..
+        } => {
+            context.focus_rects.insert(id.clone(), area);
+            let mut line_y = area.y;
+            if label.as_deref().is_some_and(|label| !label.is_empty()) && line_y < area.bottom() {
+                line_y = line_y.saturating_add(1);
+            }
+            if line_y < area.bottom() {
+                let line_area = Rect::new(area.x, line_y, area.width, 1);
+                if *dropdown {
+                    let target_id = if *search != SearchMode::None {
+                        format!("__ratl_search_{id}")
+                    } else {
+                        id.clone()
+                    };
+                    context.focus_rects.insert(target_id, line_area);
+                } else if *search != SearchMode::None {
+                    context
+                        .focus_rects
+                        .insert(format!("__ratl_search_{id}"), line_area);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn render_element(
     context: &mut RenderContext<'_>,
     element: &Element,
@@ -2347,6 +2810,23 @@ fn render_element(
                 rect: area,
             },
         );
+    }
+    let container = matches!(
+        element,
+        Element::Layout { .. }
+            | Element::Footer { .. }
+            | Element::Box { .. }
+            | Element::Row { .. }
+            | Element::Column { .. }
+            | Element::Grid { .. }
+    );
+    if !container {
+        record_leaf_metadata(context, element, area);
+        if !context.can_paint(area) {
+            return;
+        }
+    } else if !context.can_paint(area) && !has_metadata_descendants(context, element) {
+        return;
     }
     match element {
         Element::Label { text, style, align } => {
@@ -2511,12 +2991,18 @@ fn render_element(
                 }
                 block = block.title(Line::from(Span::styled(format!(" {title} "), title_style)));
             }
+            let paint = context.can_paint(area);
             let inner = if sides == Borders::NONE {
-                buffer.set_style(area, base);
+                if paint {
+                    let visible = context.paint_area(area);
+                    buffer.set_style(visible, base);
+                }
                 area
             } else {
                 let inner = block.inner(area);
-                block.render(area, buffer);
+                if paint {
+                    block.render(area, buffer);
+                }
                 inner
             };
             let inner = inner.inner(Margin {
@@ -2529,10 +3015,12 @@ fn render_element(
                 if *overflow == crate::model::Overflow::Scroll
                     && let Some(id) = id
                 {
-                    context.mouse_regions.push(MouseRegion {
-                        area: inner,
-                        target: MouseTarget::ScrollBox(id.clone()),
-                    });
+                    if context.can_paint(inner) {
+                        context.mouse_regions.push(MouseRegion {
+                            area: inner,
+                            target: MouseTarget::ScrollBox(id.clone()),
+                        });
+                    }
                     render_scroll_children(
                         context, id, children, inner, *direction, *gap, base, buffer,
                     );
@@ -2547,44 +3035,52 @@ fn render_element(
                     _ => String::new(),
                 };
                 context.focus_rects.insert(search_id.clone(), search_area);
-                context.mouse_regions.push(MouseRegion {
-                    area: search_area,
-                    target: MouseTarget::Control(search_id.clone()),
-                });
-                let focused = context.focused_control == Some(search_id.as_str());
-                let line_style = if focused {
-                    search_style
-                        .apply(context.app.dialog.theme.focus())
-                        .patch(context.app.dialog.theme.focus())
-                } else {
-                    search_style.apply(context.app.dialog.theme.input())
-                };
-                let shown = if query.is_empty() && !focused {
-                    format!("search: type to filter{}", "")
-                } else {
-                    format!("search: {query}{}", context.app.dialog.symbols.text_cursor)
-                };
-                buffer.set_style(search_area, line_style);
-                buffer.set_stringn(
-                    search_area.x,
-                    search_area.y,
-                    shown,
-                    search_area.width as usize,
-                    line_style,
-                );
+                if context.can_paint(search_area) {
+                    context.mouse_regions.push(MouseRegion {
+                        area: search_area,
+                        target: MouseTarget::Control(search_id.clone()),
+                    });
+                    let focused = context.focused_control == Some(search_id.as_str());
+                    let line_style = if focused {
+                        search_style
+                            .apply(context.app.dialog.theme.focus())
+                            .patch(context.app.dialog.theme.focus())
+                    } else {
+                        search_style.apply(context.app.dialog.theme.input())
+                    };
+                    let shown = if query.is_empty() && !focused {
+                        format!("search: type to filter{}", "")
+                    } else {
+                        format!("search: {query}{}", context.app.dialog.symbols.text_cursor)
+                    };
+                    buffer.set_style(search_area, line_style);
+                    buffer.set_stringn(
+                        search_area.x,
+                        search_area.y,
+                        shown,
+                        search_area.width as usize,
+                        line_style,
+                    );
+                }
                 let child_area = Rect::new(
                     inner.x,
                     inner.y.saturating_add(1),
                     inner.width,
                     inner.height.saturating_sub(1),
                 );
-                let filtered = filter_search_children(
-                    children,
-                    std::slice::from_ref(&query),
-                    *search,
-                    &mut context.visible_options,
-                );
-                render_children(context, &filtered, child_area, *direction, *gap, buffer);
+                let skip_children =
+                    !context.can_paint(child_area) && !children.iter().any(subtree_has_metadata);
+                if !skip_children && query.trim().is_empty() {
+                    render_children(context, children, child_area, *direction, *gap, buffer);
+                } else if !skip_children {
+                    let filtered = filter_search_children(
+                        children,
+                        std::slice::from_ref(&query),
+                        *search,
+                        &mut context.visible_options,
+                    );
+                    render_children(context, &filtered, child_area, *direction, *gap, buffer);
+                }
             }
             context.inherited_base = previous_base;
         }
@@ -4557,11 +5053,18 @@ fn render_code(
         y = y.saturating_add(1);
     }
     let content_height = area.bottom().saturating_sub(y);
-    let code_width = width.min(area.right().saturating_sub(x));
-    let lines = code_lines(text, code_width as usize);
+    let viewport_width = width.min(area.right().saturating_sub(x));
+    let mut code_width = viewport_width;
+    let mut lines = code_lines(text, code_width as usize);
     let visible = requested_height
         .unwrap_or(content_height)
         .min(content_height);
+    let show_scrollbar =
+        context.app.dialog.scrollbar && code_width > 1 && lines.len() > visible as usize;
+    if show_scrollbar {
+        code_width -= 1;
+        lines = code_lines(text, code_width as usize);
+    }
     let max_scroll = lines.len().saturating_sub(visible as usize) as u16;
     let offset = id
         .and_then(|id| context.app.container_scroll.get(&format!("__code:{id}")))
@@ -4570,14 +5073,14 @@ fn render_code(
         .min(max_scroll) as usize;
     if let Some(id) = id {
         context.mouse_regions.push(MouseRegion {
-            area: Rect::new(x, y, code_width, content_height),
+            area: Rect::new(x, y, viewport_width, content_height),
             target: MouseTarget::ScrollBox(format!("__code:{id}")),
         });
         context.scroll_containers.insert(
             format!("__code:{id}"),
             ScrollContainerInfo {
                 parent: context.current_scroll_parent.clone(),
-                viewport: Rect::new(x, y, code_width, visible),
+                viewport: Rect::new(x, y, viewport_width, visible),
                 content_height: lines.len().min(u16::MAX as usize) as u16,
             },
         );
@@ -4612,9 +5115,38 @@ fn render_code(
             punctuation,
         );
     }
+    if show_scrollbar {
+        draw_scrollbar(
+            buffer,
+            Rect::new(x.saturating_add(code_width), y, 1, visible),
+            offset.min(u16::MAX as usize) as u16,
+            lines.len().min(u16::MAX as usize) as u16,
+            punctuation,
+            context.app.dialog.theme.accent(),
+        );
+    }
 }
 
 fn element_height(element: &Element, width: u16) -> u16 {
+    let key = (std::ptr::from_ref(element) as usize, width);
+    if let Some(height) = HEIGHT_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .and_then(|entries| entries.get(&key).copied())
+    }) {
+        return height;
+    }
+    let height = element_height_uncached(element, width);
+    HEIGHT_CACHE.with(|cache| {
+        if let Some(entries) = cache.borrow_mut().as_mut() {
+            entries.insert(key, height);
+        }
+    });
+    height
+}
+
+fn element_height_uncached(element: &Element, width: u16) -> u16 {
     match element {
         Element::Label { text, .. } => wrapped_height(&markup::strip_markup(text), width),
         Element::Separator { .. } => 1,
@@ -4852,6 +5384,51 @@ fn pad_cell(text: &str, width: usize, align: Align) -> String {
     }
 }
 
+fn table_inner_area(
+    outer_area: Rect,
+    border: BorderStyle,
+    borders: TableBorders,
+    margin: SpacingSides,
+    padding: SpacingSides,
+) -> Rect {
+    let area = Rect::new(
+        outer_area.x.saturating_add(margin.left),
+        outer_area.y.saturating_add(margin.top),
+        outer_area
+            .width
+            .saturating_sub(margin.left.saturating_add(margin.right)),
+        outer_area
+            .height
+            .saturating_sub(margin.top.saturating_add(margin.bottom)),
+    );
+    let sides = match borders {
+        TableBorders::None => Borders::NONE,
+        TableBorders::All => Borders::ALL,
+        TableBorders::Horizontal => Borders::TOP | Borders::BOTTOM,
+        TableBorders::Vertical => Borders::LEFT | Borders::RIGHT,
+        TableBorders::Top => Borders::TOP,
+        TableBorders::Right => Borders::RIGHT,
+        TableBorders::Bottom => Borders::BOTTOM,
+        TableBorders::Left => Borders::LEFT,
+    };
+    let sides = if matches!(border, BorderStyle::None) {
+        Borders::NONE
+    } else {
+        sides
+    };
+    let content = Block::default().borders(sides).inner(area);
+    Rect::new(
+        content.x.saturating_add(padding.left),
+        content.y.saturating_add(padding.top),
+        content
+            .width
+            .saturating_sub(padding.left.saturating_add(padding.right)),
+        content
+            .height
+            .saturating_sub(padding.top.saturating_add(padding.bottom)),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_table(
     context: &mut RenderContext<'_>,
@@ -4901,18 +5478,8 @@ fn render_table(
         .borders(sides)
         .border_set(border.as_border_set())
         .border_style(style.apply(context.app.dialog.theme.border()));
-    let content = block.inner(area);
     block.render(area, buffer);
-    let area = Rect::new(
-        content.x.saturating_add(padding.left),
-        content.y.saturating_add(padding.top),
-        content
-            .width
-            .saturating_sub(padding.left.saturating_add(padding.right)),
-        content
-            .height
-            .saturating_sub(padding.top.saturating_add(padding.bottom)),
-    );
+    let area = table_inner_area(outer_area, border, borders, margin, padding);
     if interactive {
         context.focus_rects.insert(id.to_owned(), area);
     }
@@ -6249,6 +6816,109 @@ mod tests {
             app.container_scroll
         );
         assert_eq!(app.scroll, 0);
+    }
+
+    #[test]
+    fn scrolled_viewports_preserve_offscreen_metadata_and_redraw_after_return() {
+        let dialog: Dialog = crate::ratml::parse_dialog(
+            r#"<ratl border="none" gap="0">
+                <layout id="main" x="0" y="0" width="100%" height="100%"
+                        border="none" padding="0" gap="0" overflow="scroll">
+                    <label>row 1</label>
+                    <label>row 2</label>
+                    <label>row 3</label>
+                    <label>row 4</label>
+                    <label>row 5</label>
+                    <text id="hidden" label="Hidden field"/>
+                </layout>
+            </ratl>"#,
+        )
+        .unwrap();
+        let mut app = App::new(dialog).unwrap();
+        let initial = render_lines(&mut app, 40, 4);
+        assert!(app.scroll_targets.contains_key("hidden"));
+        assert!(
+            app.scroll_targets
+                .get("hidden")
+                .is_some_and(|target| target.container.as_deref() == Some("main"))
+        );
+        assert!(app.focus_rects.contains_key("hidden"));
+        assert_eq!(app.focus_rects.get("hidden"), Some(&Rect::default()));
+
+        app.container_scroll.insert("main".to_owned(), 3);
+        let scrolled = render_lines(&mut app, 40, 4);
+        assert!(scrolled.join("\n").contains("Hidden field"), "{scrolled:?}");
+        assert_ne!(app.focus_rects.get("hidden"), Some(&Rect::default()));
+
+        app.container_scroll.insert("main".to_owned(), 0);
+        assert_eq!(render_lines(&mut app, 40, 4), initial);
+    }
+
+    #[test]
+    fn ratml_scroll_speed_parses_as_a_number() {
+        let dialog = crate::ratml::parse_dialog(
+            r#"<ratl scroll-speed="0.5"><buttons/><label>text</label></ratl>"#,
+        )
+        .unwrap();
+        assert_eq!(dialog.scroll_speed, 0.5);
+    }
+
+    #[test]
+    fn configured_scrollbar_marks_local_and_global_viewports() {
+        let local_markup = r#"<ratl border="none" scrollbar="true" gap="0">
+            <buttons/>
+            <layout id="panel" x="0" y="0" width="100%" height="100%"
+                    border="none" padding="0" gap="0" overflow="scroll">
+                <label>row 1</label><label>row 2</label>
+                <label>row 3</label><label>row 4</label>
+                <label>row 5</label><label>row 6</label>
+                <label>row 7</label><label>row 8</label>
+            </layout>
+        </ratl>"#;
+        let dialog = crate::ratml::parse_dialog(local_markup).unwrap();
+        assert!(dialog.scrollbar);
+        let mut app = App::new(dialog).unwrap();
+        let initial = render_lines(&mut app, 20, 4);
+        assert!(
+            initial
+                .iter()
+                .all(|line| line.ends_with('│') || line.ends_with('█')),
+            "{initial:?}"
+        );
+        assert!(initial[0].ends_with('█'), "{initial:?}");
+        assert!(initial[3].ends_with('│'), "{initial:?}");
+        assert!(initial[0].starts_with("row 1"), "{initial:?}");
+
+        app.container_scroll.insert("panel".to_owned(), 4);
+        let scrolled = render_lines(&mut app, 20, 4);
+        assert!(scrolled[0].ends_with('│'), "{scrolled:?}");
+        assert!(scrolled[3].ends_with('█'), "{scrolled:?}");
+
+        let plain =
+            crate::ratml::parse_dialog(&local_markup.replace(" scrollbar=\"true\"", "")).unwrap();
+        assert!(!plain.scrollbar);
+        let mut app = App::new(plain).unwrap();
+        let lines = render_lines(&mut app, 20, 4);
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains('█') && !line.contains('│'))
+        );
+
+        let global: Dialog = serde_json::from_str(
+            r#"{"scrollbar":true,"border":"none","padding":0,"width":20,"buttons":[],
+                "children":[
+                    {"type":"label","text":"line 1"},{"type":"label","text":"line 2"},
+                    {"type":"label","text":"line 3"},{"type":"label","text":"line 4"},
+                    {"type":"label","text":"line 5"},{"type":"label","text":"line 6"},
+                    {"type":"label","text":"line 7"},{"type":"label","text":"line 8"}
+                ]}"#,
+        )
+        .unwrap();
+        let mut app = App::new(global).unwrap();
+        let lines = render_lines(&mut app, 20, 5);
+        assert!(lines.iter().any(|line| line.contains('█')), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains('│')), "{lines:?}");
     }
 
     #[test]

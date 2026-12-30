@@ -2024,6 +2024,12 @@ pub struct Dialog {
     /// Fill the entire terminal instead of drawing a centered bordered card.
     #[serde(default)]
     pub fullscreen: bool,
+    /// Draw vertical scrollbars on overflowing dialog and local scroll views.
+    #[serde(default)]
+    pub scrollbar: bool,
+    /// Multiplier for wheel/keyboard scroll distance and swipe acceleration.
+    #[serde(default = "default_scroll_speed")]
+    pub scroll_speed: f64,
     /// Allow Enter to submit the dialog or activate its focused button.
     #[serde(default = "default_enter_submits")]
     pub enter_submits: bool,
@@ -2050,6 +2056,9 @@ fn default_max_width() -> u16 {
 }
 fn default_enter_submits() -> bool {
     true
+}
+fn default_scroll_speed() -> f64 {
+    0.7
 }
 fn default_buttons_align() -> Align {
     Align::Right
@@ -2129,6 +2138,9 @@ impl Dialog {
             .is_some_and(|shortcut| shortcut.chars().count() != 1)
         {
             return Err("search_shortcut must be exactly one character".to_owned());
+        }
+        if !self.scroll_speed.is_finite() || self.scroll_speed <= 0.0 {
+            return Err("scroll_speed must be a positive finite number".to_owned());
         }
         if self.children.is_empty() {
             return Err("dialog children must not be empty".to_owned());
